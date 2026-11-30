@@ -1,6 +1,6 @@
 /** El informe oficial utiliza exclusivamente el documento renderizado por el backend. */
 import React, { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { descargarPdfInforme, getInforme, getVistaInforme, InformeDetalle } from "../../api/informes";
 import { VistaPreviaInforme as PaginasInforme } from "../../api/resultados";
 import { ApiError } from "../../api/client";
@@ -18,12 +18,21 @@ interface CargaInforme {
 
 export const InformeDetallePage: React.FC = () => {
   const { folio } = useParams<{ folio: string }>();
-  const [versionSeleccionada, setVersionSeleccionada] = useState<number>();
+  const { search } = useLocation();
+  const versionQuery = Number(new URLSearchParams(search).get("version"));
+  const versionInicial = Number.isSafeInteger(versionQuery) && versionQuery >= 1 && versionQuery <= 3
+    ? versionQuery
+    : undefined;
+  const [versionSeleccionada, setVersionSeleccionada] = useState<number | undefined>(versionInicial);
   const [reintento, setReintento] = useState(0);
   const [modalHistorialAbierto, setModalHistorialAbierto] = useState(false);
   const pdfFrameRef = useRef<HTMLIFrameElement>(null);
   const clave = `${folio}|${versionSeleccionada ?? "vigente"}|${reintento}`;
   const [carga, setCarga] = useState<CargaInforme>({ clave: "", informe: null, pdfUrl: null, paginas: null, cargando: true, error: null });
+
+  useEffect(() => {
+    setVersionSeleccionada(versionInicial);
+  }, [folio, versionInicial]);
 
   useEffect(() => {
     if (!folio) return;
@@ -65,7 +74,7 @@ export const InformeDetallePage: React.FC = () => {
   if (!informe) return <div className="lis-page-container">
     {actual?.error ? <div className="lis-alert lis-alert-error" role="alert">{actual.error}
       <button className="lis-btn lis-btn-outline lis-btn-sm" onClick={() => setReintento((n) => n + 1)}>Reintentar</button>
-    </div> : <CargaLaboratorio mensaje="Cargando informe oficial…" />}
+    </div> : <CargaLaboratorio mensaje="Cargando informe…" />}
     <Link to="/informes" className="lis-btn lis-btn-outline">Volver a informes</Link>
   </div>;
 

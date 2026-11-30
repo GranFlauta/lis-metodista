@@ -4,8 +4,15 @@ Implementa estrictamente PROMPT_FASE_1.md §10 (Casos 1 al 4).
 """
 
 import unittest
+from datetime import timedelta
+
+import jwt
 
 from app.core.security import (
+    JWT_ALGORITHM,
+    TokenInvalidError,
+    create_access_token,
+    decode_access_token,
     generate_temporary_password,
     get_password_hash,
     verify_password,
@@ -13,6 +20,8 @@ from app.core.security import (
     validate_password_policy,
     PasswordPolicyError,
 )
+from app.core.clock import ahora, reset_clock, set_simulated_time
+from app.core.config import settings
 
 
 class TestPasswordSecurity(unittest.TestCase):
@@ -138,6 +147,28 @@ class TestPasswordSecurity(unittest.TestCase):
         with patch("app.core.security.check_password_policy", return_value=(False, "Invalida")):
             with self.assertRaises(PasswordPolicyError):
                 generate_temporary_password(14)
+
+    def test_09_jwt_usa_reloj_central_y_rechaza_iat_futuro(self):
+        """La validación temporal usa `ahora()` sin aceptar tokens emitidos en el futuro."""
+        instante = ahora()
+        try:
+            set_simulated_time(instante + timedelta(minutes=2))
+            token = create_access_token(subject="1", session_id="sesion", role="BIOQUIMICO")
+            self.assertEqual(decode_access_token(token)["sub"], "1")
+
+            payload_futuro = {
+                "sub": "1",
+                "sid": "sesion",
+                "rol": "BIOQUIMICO",
+                "typ": "access",
+                "iat": int((ahora() + timedelta(seconds=1)).timestamp()),
+                "exp": int((ahora() + timedelta(minutes=10)).timestamp()),
+            }
+            token_futuro = jwt.encode(payload_futuro, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+            with self.assertRaises(TokenInvalidError):
+                decode_access_token(token_futuro)
+        finally:
+            reset_clock()
 
 
 if __name__ == "__main__":

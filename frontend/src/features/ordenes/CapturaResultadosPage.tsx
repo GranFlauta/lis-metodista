@@ -3,15 +3,13 @@
  * Refactor de diseño fiel al Excel (docs/UX_GUIDE.md §3 y §4):
  * - Modo enfocado: muestra ÚNICAMENTE el formulario del estudio activo en la columna izquierda.
  * - Columna derecha: Vista previa en tiempo real intacta y actualizada conforme se llenan campos.
- * - Barra inferior / Paginador fija al pie de la columna izquierda con:
- *   - Botón [ < Anterior ]
- *   - Pestañas/chips ordenados (estudios asignados primero, estudios no asignados al final)
+ * - Dock inferior fijo al pie de la columna izquierda con flechas laterales y pestañas:
+ *   - Estudios asignados primero, estudios no asignados al final
  *   - Tres estados visuales claros:
  *     1. Asignado y Activo (azul primario sólido, texto blanco)
  *     2. Asignado pero Inactivo (azul pastel suave con borde y badge)
  *     3. No Asignado (estilo atenuado/fantasma con borde sutil y texto gris)
  *   - Acción dinámica contextual "[ + Añadir estudio a esta orden ]" para estudios no asignados.
- *   - Botón [ Siguiente > ]
  * - Navegación por teclado tipo Excel (Enter/Tab sin enviar formulario).
  * - Cero emojis, cero dependencias externas, cero almacenamiento en navegador.
  */
@@ -19,7 +17,7 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { EntradaResultadoTexto } from "../../components/EntradaResultadoTexto";
 import { MuestrasSeriadas } from "../../components/MuestrasSeriadas";
-import { useParams, Link, useLocation, useNavigate } from "react-router-dom";
+import { useParams, Link, useLocation, useNavigate, useBlocker } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import {
   getCapturaOrdenApi,
@@ -58,23 +56,71 @@ import {
   ModalEditarRango,
   ModalSeleccionarInmunosero,
 } from "./ModalCapturaHelpers";
-import { publicarOrden } from "../../api/informes";
+import {
+  calcularResultadosEdicionApi,
+  obtenerCapturaEdicionApi,
+  publicarEdicionInforme,
+  publicarOrden,
+  guardarResultadosEdicionApi,
+} from "../../api/informes";
 import { CargaLaboratorio, MarcaLaboratorio } from "../../components/MarcaLaboratorio";
 import { Icono } from "../../components/Icono";
+import { ControlUltimaRespuesta } from "./captura/controlSolicitudes";
+import {
+  construirEstadoDerivadoCaptura,
+  fusionarValoresCaptura,
+  obtenerCodigosParametros,
+} from "./captura/estadoCaptura";
+import {
+  crearLoteAutoguardado,
+  loteAutoguardadoTieneCambios,
+} from "./captura/estadoAutoguardado";
+import { SeccionCualitativaParasitologia } from "./parasitologia/SeccionCualitativaParasitologia";
+import { esSeccionCualitativaParasitologia } from "./parasitologia/presentacionCualitativa";
+import { ObservacionEgo, SeccionEgo } from "./ego/SeccionEgo";
+import { esSeccionEgo } from "./ego/presentacionEgo";
+import { SeccionPerfilToxicologico } from "./serologia/SeccionPerfilToxicologico";
+
+function limitesReferenciaVisible(referencia: ParametroCaptura["referencia"]): string {
+  if (!referencia) return "";
+  const inferior = referencia.inferior?.trim() || "";
+  const superior = referencia.superior?.trim() || "";
+  return inferior && superior ? `${inferior} - ${superior}` : inferior || superior;
+}
+
+function unidadReferenciaVisible(referencia: ParametroCaptura["referencia"]): string {
+  if (!referencia?.modificada) return "";
+  const texto = referencia?.texto?.trim() || "";
+  return texto === limitesReferenciaVisible(referencia) ? "" : texto;
+}
+
+function textoReferenciaVisible(referencia: ParametroCaptura["referencia"]): string {
+  if (!referencia) return "—";
+  if (!referencia.modificada) return referencia.texto?.trim() || "—";
+  return [limitesReferenciaVisible(referencia), unidadReferenciaVisible(referencia)].filter(Boolean).join(" ") || "—";
+}
 
 export const CapturaResultadosPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const ordenId = Number(id);
   const location = useLocation();
+  const parametrosEdicion = new URLSearchParams(location.search);
+  const folioEdicion = parametrosEdicion.get("folio");
+  const idEdicionParseado = Number(parametrosEdicion.get("edicion"));
+  const idEdicion = Number.isSafeInteger(idEdicionParseado) && idEdicionParseado > 0
+    ? idEdicionParseado
+    : null;
+  const esEdicionInforme = Boolean(folioEdicion && idEdicion);
   const advertenciasSolapamiento = (location.state as { advertencias?: AdvertenciaSolapamiento[] } | null)?.advertencias;
 
   const navigate = useNavigate();
   const { usuario } = useAuth();
-  const esAdmin = usuario?.rol === "ADMIN";
 
   // Estados de datos principales
   const [captura, setCaptura] = useState<CapturaOrdenResponse | null>(null);
   const [ordenDetalle, setOrdenDetalle] = useState<OrdenDetalle | null>(null);
+  const esAdmin = usuario?.rol === "ADMIN" || captura?.orden.solo_lectura === true ||
+    (usuario?.rol === "JEFE_BIOQUIMICO" && ordenDetalle !== null && ordenDetalle.autor?.id !== usuario.id);
   const [configLab, setConfigLab] = useState<ConfiguracionLaboratorio>({
     nombre_laboratorio: "Laboratorio Clínico Metodista",
     separador_decimal: ",",
@@ -115,6 +161,7 @@ export const CapturaResultadosPage: React.FC = () => {
   // Overrides de rangos de referencia editables
   const [rangosOverride, setRangosOverride] = useState<Record<string, RangoOverrideItem>>({});
   const rangosOverrideRef = useRef<Record<string, RangoOverrideItem>>({});
+  const rangosModificadosRef = useRef<Record<string, RangoOverrideItem>>({});
 
   // Modales interactivos
   const [modalRangoAbierto, setModalRangoAbierto] = useState<{
@@ -159,6 +206,7 @@ export const CapturaResultadosPage: React.FC = () => {
   const timerCalcularRef = useRef<number | null>(null);
   const timerGuardarRef = useRef<number | null>(null);
   const guardadoEnCursoRef = useRef<Promise<void> | null>(null);
+  const controlCalculoRef = useRef(new ControlUltimaRespuesta());
 
   const codigosVistaPrevia = (captura?.estudios || [])
     .flatMap((estudio) => estudio.secciones.flatMap((seccion) => seccion.parametros))
@@ -167,15 +215,18 @@ export const CapturaResultadosPage: React.FC = () => {
   const payloadVistaPrevia = useMemo<VistaPreviaPayload>(() => {
     if (esAdmin) return { valores: {} };
     const permitidos = new Set(codigosVistaPrevia.split("|"));
-    return {
+    const captura = {
       valores: Object.fromEntries(Object.entries(valoresForm).filter(([codigo]) => permitidos.has(codigo))),
       rangos_override: Object.fromEntries(Object.entries(rangosOverride).filter(([codigo]) => codigosParametrosBackendRef.current.has(codigo))),
+      unidades_override: Object.fromEntries(Object.entries(unidadesForm).filter(([codigo]) => permitidos.has(codigo))),
+    };
+    return esEdicionInforme ? captura : {
+      ...captura,
       observaciones_estudios: observacionesEstudios,
       observaciones_orden: observacionesOrden,
       etiqueta_cayados: etiquetaCayados,
-      unidades_override: Object.fromEntries(Object.entries(unidadesForm).filter(([codigo]) => permitidos.has(codigo))),
     };
-  }, [esAdmin, codigosVistaPrevia, valoresForm, rangosOverride, observacionesEstudios, observacionesOrden, etiquetaCayados, unidadesForm]);
+  }, [esAdmin, esEdicionInforme, codigosVistaPrevia, valoresForm, rangosOverride, observacionesEstudios, observacionesOrden, etiquetaCayados, unidadesForm]);
 
   // Cargar datos iniciales
   useEffect(() => {
@@ -191,7 +242,9 @@ export const CapturaResultadosPage: React.FC = () => {
             nombre_laboratorio: "Laboratorio Clínico Metodista",
             separador_decimal: ",",
           })),
-          getCapturaOrdenApi(ordenId),
+          esEdicionInforme && folioEdicion && idEdicion
+            ? obtenerCapturaEdicionApi(folioEdicion, idEdicion)
+            : getCapturaOrdenApi(ordenId),
           obtenerOrdenApi(ordenId).catch(() => null),
           obtenerEstudiosCatalogoApi().catch(() => []),
         ]);
@@ -203,67 +256,25 @@ export const CapturaResultadosPage: React.FC = () => {
         setOrdenDetalle(respDetalle);
         setCatalogoEstudios(respCatalogo);
         setEstudiosAsignados(respCaptura.estudios);
-        const etiquetaCayadosInicial = respCaptura.estudios.find((est) => est.codigo === "HEMOGRAMA")?.etiqueta_cayados;
-        setEtiquetaCayados(etiquetaCayadosInicial || "Cayados");
-
-        // Registrar qué parámetros existen en la orden en el backend
-        const backendParams = new Set<string>();
-        respCaptura.estudios.forEach((est) => {
-          est.secciones.forEach((sec) => {
-            sec.parametros.forEach((p) => {
-              backendParams.add(p.codigo);
-            });
-          });
-        });
-        codigosParametrosBackendRef.current = backendParams;
+        const estadoInicial = construirEstadoDerivadoCaptura(respCaptura);
+        setEtiquetaCayados(estadoInicial.etiquetaCayados);
+        codigosParametrosBackendRef.current = estadoInicial.codigosParametros;
 
         // Estudio activo inicial: el primer estudio asignado
         if (respCaptura.estudios.length > 0) {
           setEstudioActivoCodigo(respCaptura.estudios[0].codigo);
         }
 
-        // Inicializar mapa de valores en formulario
-        const mapaInicial: Record<string, string> = {};
-        const unidadesIniciales: Record<string, string | null> = {};
-        const overridesIniciales: Record<string, RangoOverrideItem> = {};
-        const obsEstudiosIniciales: Record<string, string> = {};
-
-        respCaptura.estudios.forEach((est: EstudioCaptura) => {
-          if (est.observaciones) {
-            obsEstudiosIniciales[est.codigo] = est.observaciones;
-          }
-          if (est.codigo === "INMUNOSEROLOGIA" && est.grupos_seleccionados) {
-            setGruposInmunoseroSeleccionados(new Set(est.grupos_seleccionados));
-          }
-
-          est.secciones.forEach((sec: SeccionCaptura) => {
-            sec.parametros.forEach((p: ParametroCaptura) => {
-              if (!p.es_calculado && p.valor !== null && !(p.es_defecto && !p.confirmado)) {
-                mapaInicial[p.codigo] = p.valor;
-              }
-              if (p.unidad_editable && p.unidad_modificada) unidadesIniciales[p.codigo] = p.unidad ?? "";
-              if (p.referencia?.modificada) {
-                overridesIniciales[p.codigo] = {
-                  limite_inferior: p.referencia.inferior,
-                  limite_superior: p.referencia.superior,
-                  texto: p.referencia.texto,
-                  reestablecer: false,
-                };
-              }
-            });
-          });
-        });
-
-        setValoresForm(mapaInicial);
-        setUnidadesForm(unidadesIniciales);
-        unidadesFormRef.current = unidadesIniciales;
+        setGruposInmunoseroSeleccionados(estadoInicial.gruposInmunoserologia);
+        setValoresForm(estadoInicial.valores);
+        setUnidadesForm(estadoInicial.unidades);
+        unidadesFormRef.current = estadoInicial.unidades;
         unidadesModificadasRef.current = {};
-        setRangosOverride(overridesIniciales);
-        rangosOverrideRef.current = overridesIniciales;
-
-        setObservacionesEstudios(obsEstudiosIniciales);
-        const obsOrd = respCaptura.orden.observaciones || "";
-        setObservacionesOrden(obsOrd);
+        setRangosOverride(estadoInicial.rangos);
+        rangosOverrideRef.current = estadoInicial.rangos;
+        rangosModificadosRef.current = {};
+        setObservacionesEstudios(estadoInicial.observacionesEstudios);
+        setObservacionesOrden(estadoInicial.observacionesOrden);
       } catch (err: unknown) {
         if (!activo) return;
         if (err instanceof ApiError) {
@@ -289,10 +300,11 @@ export const CapturaResultadosPage: React.FC = () => {
 
     return () => {
       activo = false;
+      controlCalculoRef.current.invalidar();
       if (timerCalcularRef.current) window.clearTimeout(timerCalcularRef.current);
       if (timerGuardarRef.current) window.clearTimeout(timerGuardarRef.current);
     };
-  }, [ordenId]);
+  }, [ordenId, esEdicionInforme, folioEdicion, idEdicion]);
 
   // Foco automático en el primer campo editable del estudio activo
   const enfocarPrimerInputEstudioActivo = useCallback(() => {
@@ -331,22 +343,11 @@ export const CapturaResultadosPage: React.FC = () => {
     }
   }, [estudioActivoCodigo]);
 
-  // Manejo de beforeunload: advertir solo si hay cambios sin guardar
-  useEffect(() => {
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (Object.keys(valoresModificadosRef.current).length > 0 || Object.keys(unidadesModificadasRef.current).length > 0) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, []);
-
   // Disparar cálculo en vivo (POST /calcular con debounce 400ms)
   const dispararCalculoEnVivo = useCallback(
     async (valoresActuales: Record<string, string>) => {
       if (!captura) return;
+      const revisionSolicitud = controlCalculoRef.current.iniciar();
       try {
         const payloadValores: Record<string, string | null> = {};
         Object.keys(valoresActuales).forEach((cod) => {
@@ -356,45 +357,41 @@ export const CapturaResultadosPage: React.FC = () => {
           }
         });
 
-        const resp = await calcularResultadosApi(
-          ordenId,
-          payloadValores,
-          Object.keys(rangosOverrideRef.current).length > 0 ? rangosOverrideRef.current : undefined,
-          Object.fromEntries(Object.entries(unidadesFormRef.current).filter(([codigo]) => codigosParametrosBackendRef.current.has(codigo)))
-        );
+        const rangos = Object.keys(rangosOverrideRef.current).length > 0 ? rangosOverrideRef.current : undefined;
+        const unidades = Object.fromEntries(Object.entries(unidadesFormRef.current).filter(([codigo]) => codigosParametrosBackendRef.current.has(codigo)));
+        const resp = esEdicionInforme && folioEdicion && idEdicion
+          ? await calcularResultadosEdicionApi(folioEdicion, idEdicion, payloadValores, rangos, unidades)
+          : await calcularResultadosApi(ordenId, payloadValores, rangos, unidades);
+        if (!controlCalculoRef.current.esVigente(revisionSolicitud)) return;
         setCaptura(resp);
         setEstudiosAsignados(resp.estudios);
       } catch (err) {
+        if (!controlCalculoRef.current.esVigente(revisionSolicitud)) return;
         console.warn("Error en vista previa de cálculo síncrono:", err);
       }
     },
-    [captura, ordenId]
+    [captura, ordenId, esEdicionInforme, folioEdicion, idEdicion]
   );
 
   // Persistir cambios (PUT /resultados con autoguardado 1500ms o botón Guardar ahora)
   const ejecutarGuardado = useCallback(
-    async (cambiosPendientes?: Record<string, string | null>) => {
+    async () => {
       if (esAdmin) return false;
       while (guardadoEnCursoRef.current) await guardadoEnCursoRef.current;
-      const cambios = cambiosPendientes || { ...valoresModificadosRef.current };
-      const overridesEnviados = { ...rangosOverrideRef.current };
-      const obsEstudiosEnviadas = { ...observacionesEstudiosRef.current };
-      const obsOrdenEnviada = observacionesOrdenRef.current;
-      const etiquetasEnviadas = { ...etiquetasEstudiosRef.current };
-      const unidadesEnviadas = { ...unidadesModificadasRef.current };
-      const hayCambiosValores = Object.keys(cambios).length > 0;
-      const hayOverrides = Object.keys(overridesEnviados).length > 0;
-      const hayObsEstudios = Object.keys(obsEstudiosEnviadas).length > 0;
-      const hayObsOrden = obsOrdenEnviada !== null;
-      const hayEtiquetas = Object.keys(etiquetasEnviadas).length > 0;
-      const hayUnidades = Object.keys(unidadesEnviadas).length > 0;
-
-      if (!hayCambiosValores && !hayOverrides && !hayObsEstudios && !hayObsOrden && !hayEtiquetas && !hayUnidades) return true;
+      const lote = crearLoteAutoguardado({
+        valores: valoresModificadosRef.current,
+        rangos: rangosModificadosRef.current,
+        observacionesEstudios: observacionesEstudiosRef.current,
+        observacionOrden: observacionesOrdenRef.current,
+        etiquetasEstudios: etiquetasEstudiosRef.current,
+        unidades: unidadesModificadasRef.current,
+      });
+      if (!loteAutoguardadoTieneCambios(lote)) return true;
 
       const cambiosBackend: Record<string, string | null> = {};
-      Object.keys(cambios).forEach((k) => {
+      Object.keys(lote.valores).forEach((k) => {
         if (codigosParametrosBackendRef.current.has(k)) {
-          cambiosBackend[k] = cambios[k];
+          cambiosBackend[k] = lote.valores[k];
         }
       });
 
@@ -404,33 +401,41 @@ export const CapturaResultadosPage: React.FC = () => {
       guardadoEnCursoRef.current = new Promise<void>((resolve) => { liberarGuardado = resolve; });
 
       try {
-        const resp = await guardarResultadosApi(
-          ordenId,
-          cambiosBackend,
-          hayOverrides ? overridesEnviados : undefined,
-          hayObsEstudios ? obsEstudiosEnviadas : undefined,
-          hayObsOrden ? obsOrdenEnviada : undefined,
-          hayEtiquetas ? etiquetasEnviadas : undefined,
-          hayUnidades ? unidadesEnviadas : undefined
-        );
+        const rangos = Object.keys(lote.rangos).length > 0 ? lote.rangos : undefined;
+        const unidades = Object.keys(lote.unidades).length > 0 ? lote.unidades : undefined;
+        const resp = esEdicionInforme && folioEdicion && idEdicion
+          ? await guardarResultadosEdicionApi(folioEdicion, idEdicion, cambiosBackend, rangos, unidades)
+          : await guardarResultadosApi(
+            ordenId,
+            cambiosBackend,
+            rangos,
+            Object.keys(lote.observacionesEstudios).length > 0 ? lote.observacionesEstudios : undefined,
+            lote.observacionOrden !== null ? lote.observacionOrden : undefined,
+            Object.keys(lote.etiquetasEstudios).length > 0 ? lote.etiquetasEstudios : undefined,
+            unidades,
+          );
+        controlCalculoRef.current.invalidar();
         setCaptura(resp);
         setEstudiosAsignados(resp.estudios);
-        if (etiquetasEstudiosRef.current.HEMOGRAMA === etiquetasEnviadas.HEMOGRAMA) {
+        if (etiquetasEstudiosRef.current.HEMOGRAMA === lote.etiquetasEstudios.HEMOGRAMA) {
           setEtiquetaCayados(resp.estudios.find((est) => est.codigo === "HEMOGRAMA")?.etiqueta_cayados || "Cayados");
         }
 
         Object.keys(cambiosBackend).forEach((k) => {
           if (valoresModificadosRef.current[k] === cambiosBackend[k]) delete valoresModificadosRef.current[k];
         });
-        if (observacionesOrdenRef.current === obsOrdenEnviada) observacionesOrdenRef.current = null;
-        Object.keys(obsEstudiosEnviadas).forEach((k) => {
-          if (observacionesEstudiosRef.current[k] === obsEstudiosEnviadas[k]) delete observacionesEstudiosRef.current[k];
+        Object.keys(lote.rangos).forEach((k) => {
+          if (rangosModificadosRef.current[k] === lote.rangos[k]) delete rangosModificadosRef.current[k];
         });
-        Object.keys(etiquetasEnviadas).forEach((k) => {
-          if (etiquetasEstudiosRef.current[k] === etiquetasEnviadas[k]) delete etiquetasEstudiosRef.current[k];
+        if (observacionesOrdenRef.current === lote.observacionOrden) observacionesOrdenRef.current = null;
+        Object.keys(lote.observacionesEstudios).forEach((k) => {
+          if (observacionesEstudiosRef.current[k] === lote.observacionesEstudios[k]) delete observacionesEstudiosRef.current[k];
         });
-        Object.keys(unidadesEnviadas).forEach((codigo) => {
-          if (unidadesModificadasRef.current[codigo] === unidadesEnviadas[codigo]) delete unidadesModificadasRef.current[codigo];
+        Object.keys(lote.etiquetasEstudios).forEach((k) => {
+          if (etiquetasEstudiosRef.current[k] === lote.etiquetasEstudios[k]) delete etiquetasEstudiosRef.current[k];
+        });
+        Object.keys(lote.unidades).forEach((codigo) => {
+          if (unidadesModificadasRef.current[codigo] === lote.unidades[codigo]) delete unidadesModificadasRef.current[codigo];
         });
 
         const ahora = new Date();
@@ -438,6 +443,7 @@ export const CapturaResultadosPage: React.FC = () => {
         setHoraUltimoGuardado(horaStr);
         const quedanCambios = Object.keys(valoresModificadosRef.current).length > 0
           || Object.keys(observacionesEstudiosRef.current).length > 0
+          || Object.keys(rangosModificadosRef.current).length > 0
           || Object.keys(etiquetasEstudiosRef.current).length > 0
           || Object.keys(unidadesModificadasRef.current).length > 0
           || observacionesOrdenRef.current !== null;
@@ -456,12 +462,60 @@ export const CapturaResultadosPage: React.FC = () => {
         liberarGuardado();
       }
     },
-    [esAdmin, ordenId]
+    [esAdmin, ordenId, esEdicionInforme, folioEdicion, idEdicion]
   );
+
+  const hayCambiosPendientes = useCallback(() => loteAutoguardadoTieneCambios({
+    valores: valoresModificadosRef.current,
+    rangos: rangosModificadosRef.current,
+    observacionesEstudios: observacionesEstudiosRef.current,
+    observacionOrden: observacionesOrdenRef.current,
+    etiquetasEstudios: etiquetasEstudiosRef.current,
+    unidades: unidadesModificadasRef.current,
+  }), []);
+
+  // Navegación SPA: esperar el PUT pendiente y permanecer en captura si falla.
+  const bloqueoNavegacion = useBlocker(({ currentLocation, nextLocation }) =>
+    usuario !== null
+    && !esAdmin
+    && currentLocation.pathname + currentLocation.search + currentLocation.hash
+      !== nextLocation.pathname + nextLocation.search + nextLocation.hash
+    && (hayCambiosPendientes() || guardadoEnCursoRef.current !== null)
+  );
+
+  useEffect(() => {
+    if (bloqueoNavegacion.state !== "blocked") return;
+    const { proceed, reset } = bloqueoNavegacion;
+    let activo = true;
+    if (timerGuardarRef.current) window.clearTimeout(timerGuardarRef.current);
+    if (timerCalcularRef.current) window.clearTimeout(timerCalcularRef.current);
+
+    void ejecutarGuardado().then((guardadoCorrecto) => {
+      if (!activo) return;
+      if (guardadoCorrecto) proceed();
+      else reset();
+    });
+
+    return () => { activo = false; };
+  }, [bloqueoNavegacion.state, ejecutarGuardado]);
+
+  // Salida del documento/pestaña: el navegador debe advertir por cualquier
+  // categoría pendiente, no sólo por valores y unidades.
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hayCambiosPendientes() || guardadoEnCursoRef.current !== null) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [hayCambiosPendientes]);
 
   // Manejar cambio en un campo de entrada
   const manejarCambiosCampos = (cambios: Record<string, string>) => {
     if (esAdmin) return;
+    controlCalculoRef.current.invalidar();
 
     const valoresActualizados = {
       ...valoresForm,
@@ -494,6 +548,7 @@ export const CapturaResultadosPage: React.FC = () => {
 
   const manejarCambioUnidad = (codigo: string, unidad: string) => {
     if (esAdmin) return;
+    controlCalculoRef.current.invalidar();
     const nuevas = { ...unidadesFormRef.current, [codigo]: unidad };
     unidadesFormRef.current = nuevas;
     setUnidadesForm(nuevas);
@@ -523,16 +578,7 @@ export const CapturaResultadosPage: React.FC = () => {
     try {
       const resp = await confirmarDefectosApi(ordenId);
       setCaptura(resp);
-      const nuevoMapa = { ...valoresForm };
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            if (!p.es_calculado && p.valor !== null) {
-              nuevoMapa[p.codigo] = p.valor;
-            }
-          });
-        });
-      });
+      const nuevoMapa = fusionarValoresCaptura(resp, valoresForm);
       setValoresForm(nuevoMapa);
 
       setEstudiosAsignados((prev) => {
@@ -608,6 +654,11 @@ export const CapturaResultadosPage: React.FC = () => {
     return formatearResultadoClinico(val, configLab.separador_decimal, decimalesMax);
   };
 
+  const claseCeldaBandera = (bandera: "BAJO" | "NORMAL" | "ALTO" | null, esDefectoSinConfirmar?: boolean) => {
+    if (esDefectoSinConfirmar) return "lis-flag-cell is-unconfirmed";
+    return bandera ? `lis-flag-cell is-${bandera.toLowerCase()}` : undefined;
+  };
+
   // Renderizar insignia de bandera (UX_GUIDE.md §4: ▲ Alto, ▼ Bajo, Normal, Sin confirmar)
   const renderizarBanderaBadge = (
     bandera: "BAJO" | "NORMAL" | "ALTO" | null,
@@ -626,19 +677,19 @@ export const CapturaResultadosPage: React.FC = () => {
       case "ALTO":
         return (
           <span className="lis-flag-badge lis-flag-alto" title="Resultado por encima del rango de referencia">
-            ▲ Alto
+            ▲ ALTO
           </span>
         );
       case "BAJO":
         return (
           <span className="lis-flag-badge lis-flag-bajo" title="Resultado por debajo del rango de referencia">
-            ▼ Bajo
+            ▼ BAJO
           </span>
         );
       case "NORMAL":
         return (
           <span className="lis-flag-badge lis-flag-normal" title="Resultado dentro del rango de referencia">
-            Normal
+            NORMAL
           </span>
         );
       default:
@@ -697,6 +748,7 @@ export const CapturaResultadosPage: React.FC = () => {
 
   // Manejo de overrides de rangos de referencia editables
   const handleGuardarRangoOverride = (codigo: string, inf: string, sup: string, txt: string) => {
+    controlCalculoRef.current.invalidar();
     const item: RangoOverrideItem = {
       limite_inferior: inf || null,
       limite_superior: sup || null,
@@ -704,6 +756,7 @@ export const CapturaResultadosPage: React.FC = () => {
       reestablecer: false,
     };
     rangosOverrideRef.current[codigo] = item;
+    rangosModificadosRef.current[codigo] = item;
     setRangosOverride((prev) => ({ ...prev, [codigo]: item }));
     setModalRangoAbierto(null);
     dispararCalculoEnVivo(valoresForm);
@@ -711,8 +764,10 @@ export const CapturaResultadosPage: React.FC = () => {
   };
 
   const handleReestablecerRango = (codigo: string) => {
+    controlCalculoRef.current.invalidar();
     const item: RangoOverrideItem = { reestablecer: true };
     rangosOverrideRef.current[codigo] = item;
+    rangosModificadosRef.current[codigo] = item;
     setRangosOverride((prev) => ({ ...prev, [codigo]: item }));
     setModalRangoAbierto(null);
     dispararCalculoEnVivo(valoresForm);
@@ -727,6 +782,7 @@ export const CapturaResultadosPage: React.FC = () => {
     }
 
     const estudioExistente = estudiosAsignados.find((e) => e.codigo === "INMUNOSEROLOGIA");
+    controlCalculoRef.current.invalidar();
     try {
       setCargando(true);
       setModalInmunoAbierto(false);
@@ -748,26 +804,9 @@ export const CapturaResultadosPage: React.FC = () => {
       setEstudiosAsignados(resp.estudios);
       setEstudioActivoCodigo("INMUNOSEROLOGIA");
 
-      const backendParams = new Set<string>();
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            backendParams.add(p.codigo);
-          });
-        });
-      });
+      const backendParams = obtenerCodigosParametros(resp);
       codigosParametrosBackendRef.current = backendParams;
-
-      const nuevoMapaInmuno = { ...valoresForm };
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            if (!p.es_calculado && p.valor !== null && !(p.es_defecto && !p.confirmado) && nuevoMapaInmuno[p.codigo] === undefined) {
-              nuevoMapaInmuno[p.codigo] = p.valor;
-            }
-          });
-        });
-      });
+      const nuevoMapaInmuno = fusionarValoresCaptura(resp, valoresForm);
       setValoresForm(nuevoMapaInmuno);
       dispararCalculoEnVivo(nuevoMapaInmuno);
     } catch (err: unknown) {
@@ -788,6 +827,8 @@ export const CapturaResultadosPage: React.FC = () => {
       return;
     }
 
+    controlCalculoRef.current.invalidar();
+
     try {
       setCargando(true);
       await agregarEstudioAOrdenApi(ordenId, { codigo });
@@ -796,26 +837,9 @@ export const CapturaResultadosPage: React.FC = () => {
       setEstudiosAsignados(resp.estudios);
       setEstudioActivoCodigo(codigo);
 
-      const backendParams = new Set<string>();
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            backendParams.add(p.codigo);
-          });
-        });
-      });
+      const backendParams = obtenerCodigosParametros(resp);
       codigosParametrosBackendRef.current = backendParams;
-
-      const nuevoMapaEstudios = { ...valoresForm };
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            if (!p.es_calculado && p.valor !== null && !(p.es_defecto && !p.confirmado) && nuevoMapaEstudios[p.codigo] === undefined) {
-              nuevoMapaEstudios[p.codigo] = p.valor;
-            }
-          });
-        });
-      });
+      const nuevoMapaEstudios = fusionarValoresCaptura(resp, valoresForm);
       setValoresForm(nuevoMapaEstudios);
       dispararCalculoEnVivo(nuevoMapaEstudios);
     } catch (err: unknown) {
@@ -840,6 +864,20 @@ export const CapturaResultadosPage: React.FC = () => {
 
     try {
       setCargando(true);
+      if (timerGuardarRef.current) {
+        window.clearTimeout(timerGuardarRef.current);
+        timerGuardarRef.current = null;
+      }
+      if (timerCalcularRef.current) {
+        window.clearTimeout(timerCalcularRef.current);
+        timerCalcularRef.current = null;
+      }
+      const guardadoCorrecto = await ejecutarGuardado();
+      if (!guardadoCorrecto) {
+        alert("No se guardaron todos los cambios. Revise la conexión antes de eliminar el estudio.");
+        return;
+      }
+      controlCalculoRef.current.invalidar();
       const res = await eliminarEstudioDeOrdenApi(ordenId, estudio.id_estudio);
       if (res.orden_descartada) {
         alert(
@@ -856,14 +894,7 @@ export const CapturaResultadosPage: React.FC = () => {
         setEstudioActivoCodigo(resp.estudios[0].codigo);
       }
 
-      const backendParams = new Set<string>();
-      resp.estudios.forEach((est) => {
-        est.secciones.forEach((sec) => {
-          sec.parametros.forEach((p) => {
-            backendParams.add(p.codigo);
-          });
-        });
-      });
+      const backendParams = obtenerCodigosParametros(resp);
       codigosParametrosBackendRef.current = backendParams;
       const unidadesRestantes = Object.fromEntries(Object.entries(unidadesFormRef.current).filter(([codigo]) => backendParams.has(codigo)));
       unidadesFormRef.current = unidadesRestantes;
@@ -898,7 +929,9 @@ export const CapturaResultadosPage: React.FC = () => {
         setErrorPublicacion("No se guardaron todos los cambios. Revise la conexión y vuelva a publicar.");
         return;
       }
-      const res = await publicarOrden(ordenId, justificativoUrgenciaPub.trim() || undefined);
+      const res = esEdicionInforme && folioEdicion && idEdicion
+        ? await publicarEdicionInforme(folioEdicion, idEdicion)
+        : await publicarOrden(ordenId, justificativoUrgenciaPub.trim() || undefined);
       setResultadoPublicacion({
         folio: res.folio,
         numero_version: res.numero_version,
@@ -906,12 +939,6 @@ export const CapturaResultadosPage: React.FC = () => {
       });
       if (ordenDetalle) {
         setOrdenDetalle({ ...ordenDetalle, estado_trabajo: "PUBLICADA" });
-      }
-      if (captura) {
-        setCaptura({
-          ...captura,
-          orden: { ...captura.orden, estado_trabajo: "PUBLICADA" },
-        });
       }
     } catch (err: unknown) {
       if (err instanceof ApiError) {
@@ -933,7 +960,7 @@ export const CapturaResultadosPage: React.FC = () => {
     enfocarPrimerInputEstudioActivo();
   };
 
-  // Botón [ Siguiente > ]
+  // Avanza al siguiente estudio asignado.
   const handleSiguienteEstudio = () => {
     const idxActual = estudiosAsignados.findIndex((e) => e.codigo === estudioActivoCodigo);
     if (idxActual >= 0 && idxActual + 1 < estudiosAsignados.length) {
@@ -941,7 +968,7 @@ export const CapturaResultadosPage: React.FC = () => {
     }
   };
 
-  // Botón [ < Anterior ]
+  // Regresa al estudio asignado anterior.
   const handleAnteriorEstudio = () => {
     const idxActual = estudiosAsignados.findIndex((e) => e.codigo === estudioActivoCodigo);
     if (idxActual > 0) {
@@ -973,7 +1000,7 @@ export const CapturaResultadosPage: React.FC = () => {
     );
   }
 
-  const { orden, completitud } = captura;
+  const { orden, completitud, publicacion } = captura;
 
   // Datos del paciente y orden formateados
   const nombrePaciente = ordenDetalle
@@ -1003,9 +1030,9 @@ export const CapturaResultadosPage: React.FC = () => {
 
   // Identificar estudios asignados y no asignados del catálogo
   const codigosAsignados = new Set(estudiosAsignados.map((e) => e.codigo));
-  const estudiosNoAsignadosCatalogo = catalogoEstudios.filter(
-    (cat) => !codigosAsignados.has(cat.codigo)
-  );
+  const estudiosNoAsignadosCatalogo = esEdicionInforme
+    ? []
+    : catalogoEstudios.filter((cat) => !codigosAsignados.has(cat.codigo));
 
   // Estudio activo asignado (si aplica)
   const estudioActivo = estudiosAsignados.find((e) => e.codigo === estudioActivoCodigo);
@@ -1068,18 +1095,11 @@ export const CapturaResultadosPage: React.FC = () => {
         </td>
         <td style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
           <div className="lis-sheet-reference">
-            <span>{pctParam.referencia?.texto || "—"}</span>
-            {!esAdmin && (
+            <span className={`lis-reference-value ${pctParam.referencia?.modificada ? "is-modified" : ""}`}>
+              {textoReferenciaVisible(pctParam.referencia)}
+            </span>
+            {!esAdmin && !esEdicionInforme && (
               <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-                {pctParam.referencia?.modificada && (
-                  <span
-                    className="lis-chip"
-                    style={{ fontSize: "9px", padding: "0 4px", backgroundColor: "var(--warning-bg)", color: "var(--warning)" }}
-                    title="Valor de referencia personalizado para esta orden"
-                  >
-                    Modificado
-                  </span>
-                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -1088,7 +1108,7 @@ export const CapturaResultadosPage: React.FC = () => {
                       nombre: pctParam.nombre,
                       inf: pctParam.referencia?.inferior || "",
                       sup: pctParam.referencia?.superior || "",
-                      txt: pctParam.referencia?.texto || "",
+                      txt: unidadReferenciaVisible(pctParam.referencia),
                       modificada: !!pctParam.referencia?.modificada,
                     })
                   }
@@ -1113,7 +1133,9 @@ export const CapturaResultadosPage: React.FC = () => {
             )}
           </div>
         </td>
-        <td>{renderizarBanderaBadge(pctParam.bandera, pctParam.es_defecto && !pctParam.confirmado)}</td>
+        <td className={claseCeldaBandera(pctParam.bandera, pctParam.es_defecto && !pctParam.confirmado)}>
+          {renderizarBanderaBadge(pctParam.bandera, pctParam.es_defecto && !pctParam.confirmado)}
+        </td>
       </tr>
     );
   };
@@ -1132,7 +1154,7 @@ export const CapturaResultadosPage: React.FC = () => {
         </td>}
         <td className={param.es_calculado ? "lis-sheet-output" : "lis-sheet-entry"}>
           {param.es_calculado ? (
-            <div style={{ textAlign: "right" }}>
+            <div style={{ textAlign: "left" }}>
               {param.calculable && param.valor !== null ? (
                 <output className="lis-captura-calc-box" aria-label={`${param.nombre}: calculado`}>
                   {formatearValorVisual(param.valor)}
@@ -1165,40 +1187,24 @@ export const CapturaResultadosPage: React.FC = () => {
             />
           ) : param.tipo_campo === "SELECCION" ? (
             <div className="lis-combo-seleccion" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              <input
+              <select
                 id={`input-${param.codigo}`}
-                type="text"
                 className="lis-captura-input"
-                placeholder={param.valor_defecto || "Elegir o escribir…"}
                 value={valorActual}
                 onChange={(e) => manejarCambioCampo(param.codigo, e.target.value)}
                 onKeyDown={manejarKeyDownInput}
-                onFocus={(e) => e.target.select()}
                 disabled={esAdmin}
-                maxLength={500}
                 aria-label={param.nombre}
                 style={{ flex: 1, minWidth: "120px" }}
-              />
-              {param.opciones && param.opciones.length > 0 && (
-                <select
-                  className="lis-captura-input"
-                  style={{ width: "auto", minWidth: "85px", maxWidth: "150px", padding: "1px 4px", fontSize: "11px", cursor: "pointer" }}
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) manejarCambioCampo(param.codigo, e.target.value);
-                  }}
-                  disabled={esAdmin}
-                  title={`Elegir opción para ${param.nombre}`}
-                  aria-label={`Opciones para ${param.nombre}`}
-                >
-                  <option value="" disabled>▼ Elegir…</option>
-                  {param.opciones.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              )}
+              >
+                <option value="">---</option>
+                {valorActual && !param.opciones?.includes(valorActual) && (
+                  <option value={valorActual}>{valorActual} (valor histórico)</option>
+                )}
+                {(param.opciones ?? []).map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
               {!esAdmin && !valorActual && param.valor_defecto && (
                 <button
                   type="button"
@@ -1208,17 +1214,6 @@ export const CapturaResultadosPage: React.FC = () => {
                   onClick={() => manejarCambioCampo(param.codigo, param.valor_defecto || "")}
                 >
                   <Icono nombre="correcto" size={14} />
-                </button>
-              )}
-              {!esAdmin && valorActual && (
-                <button
-                  type="button"
-                  className="lis-sheet-icon-btn"
-                  title="Restablecer al valor predeterminado"
-                  aria-label={`Restablecer ${param.nombre}`}
-                  onClick={() => manejarCambioCampo(param.codigo, "")}
-                >
-                  <Icono nombre="restaurar" size={14} />
                 </button>
               )}
             </div>
@@ -1231,7 +1226,7 @@ export const CapturaResultadosPage: React.FC = () => {
               disabled={esAdmin}
               aria-label={param.nombre}
             />
-          ) : param.tipo_campo === "TEXTO" || param.tipo_campo === "TEXTO_LIBRE" ? (
+          ) : param.tipo_campo === "TEXTO_LIBRE" ? (
             <input
               id={`input-${param.codigo}`}
               type="text"
@@ -1266,7 +1261,7 @@ export const CapturaResultadosPage: React.FC = () => {
               onKeyDown={manejarKeyDownInput}
               onFocus={(e) => e.target.select()}
               disabled={esAdmin}
-              maxLength={param.tipo_campo === "RECUENTO" ? 50 : 25}
+              maxLength={param.tipo_campo === "RECUENTO_MICROSCOPICO" ? 50 : 25}
               aria-label={param.nombre}
             />
           )}
@@ -1279,21 +1274,12 @@ export const CapturaResultadosPage: React.FC = () => {
             : ["FR_DILUCION", "ASTO_DILUCION"].includes(param.codigo) ? "" : (param.unidad || "—")}
         </td>
         <td style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
-            <span>
-              {param.referencia?.texto || "—"}
+          <div className="lis-sheet-reference">
+            <span className={`lis-reference-value ${param.referencia?.modificada ? "is-modified" : ""}`}>
+              {textoReferenciaVisible(param.referencia)}
             </span>
             {!esAdmin && (
               <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-                {param.referencia?.modificada && (
-                  <span
-                    className="lis-chip"
-                    style={{ fontSize: "9px", padding: "0 4px", backgroundColor: "var(--warning-bg)", color: "var(--warning)" }}
-                    title="Valor de referencia personalizado para esta orden"
-                  >
-                    Modificado
-                  </span>
-                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -1302,7 +1288,7 @@ export const CapturaResultadosPage: React.FC = () => {
                       nombre: param.nombre,
                       inf: param.referencia?.inferior || "",
                       sup: param.referencia?.superior || "",
-                      txt: param.referencia?.texto || "",
+                      txt: unidadReferenciaVisible(param.referencia),
                       modificada: !!param.referencia?.modificada,
                     })
                   }
@@ -1327,7 +1313,9 @@ export const CapturaResultadosPage: React.FC = () => {
             )}
           </div>
         </td>
-        <td>{renderizarBanderaBadge(param.bandera, param.es_defecto && !param.confirmado)}</td></>}
+        <td className={claseCeldaBandera(param.bandera, param.es_defecto && !param.confirmado)}>
+          {renderizarBanderaBadge(param.bandera, param.es_defecto && !param.confirmado)}
+        </td></>}
       </tr>
     );
   };
@@ -1344,12 +1332,28 @@ export const CapturaResultadosPage: React.FC = () => {
       key={sec.grupo || "general"} seccion={sec} valores={valoresForm} soloLectura={esAdmin}
       separadorDecimal={configLab.separador_decimal} onChange={manejarCambioCampo} onKeyDown={manejarKeyDownInput}
     />;
+    if (estudioActivo?.codigo === "SEROLOGIA" && sec.formato === "PERFIL_TOXICOLOGICO") return <SeccionPerfilToxicologico
+      key={sec.grupo || "perfil-toxicologico"} seccion={sec} valores={valoresForm} soloLectura={esAdmin}
+      onChange={manejarCambioCampo} onKeyDown={manejarKeyDownInput}
+    />;
+    if (esSeccionCualitativaParasitologia(
+      estudioActivo?.codigo,
+      sec.formato,
+      sec.parametros.map((parametro) => parametro.codigo),
+    )) return <SeccionCualitativaParasitologia
+      key="parasitologia-cualitativa" seccion={sec} valores={valoresForm} soloLectura={esAdmin}
+      onChange={manejarCambioCampo} onKeyDown={manejarKeyDownInput}
+    />;
     if (estudioActivo?.codigo === "COAGULOGRAMA" && sec.grupo === "GRUPO_SANGUINEO") return <SeccionGrupoSanguineo
       key={sec.grupo} seccion={sec} valores={valoresForm} soloLectura={esAdmin}
       onChange={manejarCambioCampo} onKeyDown={manejarKeyDownInput}
     />;
-    const esEgoQuimico = estudioActivo?.codigo === "EGO" && sec.grupo === "QUIMICO";
-    if (sec.formato === "SELECCION_SIMPLE" || esEgoQuimico) return (
+    if (esSeccionEgo(estudioActivo?.codigo, sec.grupo)) return <SeccionEgo
+      key={sec.grupo || "ego"} seccion={sec} valores={valoresForm} soloLectura={esAdmin}
+      unidades={unidadesForm} separadorDecimal={configLab.separador_decimal}
+      onChange={manejarCambioCampo} onChangeUnidad={manejarCambioUnidad} onKeyDown={manejarKeyDownInput}
+    />;
+    if (sec.formato === "SELECCION_SIMPLE") return (
       <section key={sec.grupo || "quimica"} className="lis-sheet-section">
         <h4 className="lis-sheet-section-title">{sec.grupo === "QUIMICO" ? "QUÍMICA" : sec.grupo?.replace(/_/g, " ")}</h4>
         <table className="lis-captura-tabla lis-lista-texto" aria-label={sec.grupo === "QUIMICO" ? "QUÍMICA" : sec.grupo?.replace(/_/g, " ") || estudioActivo?.nombre}>
@@ -1495,7 +1499,7 @@ export const CapturaResultadosPage: React.FC = () => {
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           {esAdmin ? (
             <div className="lis-alert lis-alert-warning" style={{ padding: "3px 8px", margin: 0, fontSize: "12px" }}>
-              Modo Supervisión (Solo Lectura) — Acceso auditado ADMIN_VE_PRIVADO
+              Modo Supervisión (Solo Lectura) — Acceso auditado
             </div>
           ) : (
             <>
@@ -1523,7 +1527,7 @@ export const CapturaResultadosPage: React.FC = () => {
               </div>
 
               {/* Confirmar defectos si existen */}
-              {completitud.sin_confirmar.length > 0 && (
+              {!esEdicionInforme && completitud.sin_confirmar.length > 0 && (
                 <button
                   type="button"
                   className="lis-btn lis-btn-outline lis-btn-sm"
@@ -1546,7 +1550,7 @@ export const CapturaResultadosPage: React.FC = () => {
               </button>
 
               {/* Botón Publicar Informe Oficial */}
-              {completitud.completo && captura?.orden?.estado_trabajo !== "PUBLICADA" && (
+              {publicacion.publicable && (esEdicionInforme || ordenDetalle?.estado_trabajo !== "PUBLICADA") && (
                 <button
                   type="button"
                   className="lis-btn lis-btn-sm"
@@ -1555,11 +1559,17 @@ export const CapturaResultadosPage: React.FC = () => {
                   disabled={estadoGuardado === "guardando" || publicando}
                   title="Emitir informe oficial con folio secuencial inmutable"
                 >
-                  <Icono nombre="publicar" size={14} /> Publicar informe
+                  <Icono nombre="publicar" size={14} /> {esEdicionInforme ? "Publicar corrección" : "Publicar informe"}
                 </button>
               )}
 
-              {captura?.orden?.estado_trabajo === "PUBLICADA" && (
+              {esEdicionInforme && (
+                <span className="lis-badge" style={{ backgroundColor: "var(--warning-bg)", color: "var(--warning)", fontWeight: 700 }}>
+                  Corrigiendo folio {folioEdicion}
+                </span>
+              )}
+
+              {!esEdicionInforme && ordenDetalle?.estado_trabajo === "PUBLICADA" && (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                   <span className="lis-badge" style={{ backgroundColor: "var(--success-bg)", color: "var(--success)", fontWeight: 700 }}>
                     ✓ Publicada
@@ -1627,7 +1637,7 @@ export const CapturaResultadosPage: React.FC = () => {
                             >
                               Estudio {idx + 1} de {estudiosAsignados.length}
                             </span>
-                            {estudioActivo.codigo === "INMUNOSEROLOGIA" && !esAdmin && (
+                            {estudioActivo.codigo === "INMUNOSEROLOGIA" && !esAdmin && !esEdicionInforme && (
                               <button
                                 type="button"
                                 className="lis-btn lis-btn-sm"
@@ -1673,7 +1683,7 @@ export const CapturaResultadosPage: React.FC = () => {
                               {conteo.completos}/{conteo.total} completados
                             </span>
 
-                            {!esAdmin && (
+                            {!esAdmin && !esEdicionInforme && (
                               <button
                                 type="button"
                                 className="lis-btn lis-btn-outline lis-btn-sm"
@@ -1729,8 +1739,8 @@ export const CapturaResultadosPage: React.FC = () => {
                     ) : estudioActivo.secciones.map((sec) => renderizarSeccion(sec))}
                   </div>
 
-                  {/* Observaciones específicas por estudio */}
-                  <div
+                  {/* Las correcciones de un informe publicado se limitan a resultados y referencias. */}
+                  {!esEdicionInforme && <div
                     style={{
                       margin: "12px 6px 6px 6px",
                       padding: "10px",
@@ -1748,17 +1758,25 @@ export const CapturaResultadosPage: React.FC = () => {
                         marginBottom: "4px",
                       }}
                     >
-                      Observaciones del estudio ({estudioActivo.nombre}):
+                      NOTAS SOBRE EL ESTUDIO
                     </label>
-                    <textarea
-                      className="lis-captura-input"
-                      style={{ width: "100%", minHeight: "50px", resize: "vertical", fontSize: "12.5px" }}
-                      placeholder="Observaciones analíticas o técnicas para este estudio…"
-                      value={observacionesEstudios[estudioActivo.codigo] ?? (estudioActivo.observaciones || "")}
-                      onChange={(e) => manejarCambioObservacionEstudio(estudioActivo.codigo, e.target.value)}
-                      disabled={esAdmin}
-                    />
-                  </div>
+                    {estudioActivo.codigo === "EGO" ? (
+                      <ObservacionEgo
+                        value={observacionesEstudios[estudioActivo.codigo] ?? (estudioActivo.observaciones || "")}
+                        onChange={(texto) => manejarCambioObservacionEstudio(estudioActivo.codigo, texto)}
+                        disabled={esAdmin}
+                      />
+                    ) : (
+                      <textarea
+                        className="lis-captura-input"
+                        style={{ width: "100%", minHeight: "50px", resize: "vertical", fontSize: "12.5px" }}
+                        placeholder="Notas analíticas o técnicas sobre este estudio…"
+                        value={observacionesEstudios[estudioActivo.codigo] ?? (estudioActivo.observaciones || "")}
+                        onChange={(e) => manejarCambioObservacionEstudio(estudioActivo.codigo, e.target.value)}
+                        disabled={esAdmin}
+                      />
+                    )}
+                  </div>}
                 </div>
               ) : estudioCatalogoNoAsignado ? (
                 /* Vista contextual cuando se hace clic en una pestaña de estudio NO asignado */
@@ -1808,8 +1826,7 @@ export const CapturaResultadosPage: React.FC = () => {
                   Seleccione un estudio de la barra inferior para capturar resultados.
                 </div>
               )}
-              {/* Observaciones generales de la orden (para el informe final dentro del área scrollable) */}
-              <div
+              {!esEdicionInforme && <div
                 style={{
                   margin: "12px 6px 6px 6px",
                   padding: "10px",
@@ -1820,7 +1837,7 @@ export const CapturaResultadosPage: React.FC = () => {
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                   <label style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--text-main)" }}>
-                    Observaciones finales de la orden (Impresión en informe final):
+                    CONCLUSION
                   </label>
                   <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Visible para médico y paciente</span>
                 </div>
@@ -1832,20 +1849,20 @@ export const CapturaResultadosPage: React.FC = () => {
                   onChange={(e) => manejarCambioObservacionOrden(e.target.value)}
                   disabled={esAdmin}
                 />
-              </div>
+              </div>}
             </div>
 
             {/* Barra de Navegación / Paginador Inferior Fija (§3 y §4) */}
             <div className="lis-captura-bottom-bar">
-              {/* Botón [ < Anterior ] */}
               <button
                 type="button"
-                className="lis-captura-nav-btn"
+                className="lis-captura-nav-arrow is-previous"
                 onClick={handleAnteriorEstudio}
                 disabled={!puedeAnterior}
+                aria-label="Estudio anterior"
                 title="Regresar al estudio asignado previo"
               >
-                ← Anterior
+                <Icono nombre="flecha" size={20} />
               </button>
 
               {/* Contenedor con Scroll Horizontal de Pestañas / Chips Numerados con soporte de rueda del mouse */}
@@ -1919,15 +1936,15 @@ export const CapturaResultadosPage: React.FC = () => {
                 })}
               </div>
 
-              {/* Botón [ Siguiente > ] */}
               <button
                 type="button"
-                className="lis-captura-nav-btn"
+                className="lis-captura-nav-arrow is-next"
                 onClick={handleSiguienteEstudio}
                 disabled={!puedeSiguiente}
+                aria-label="Estudio siguiente"
                 title="Avanzar al siguiente estudio asignado de la orden"
               >
-                Siguiente →
+                <Icono nombre="flecha" size={20} />
               </button>
             </div>
           </div>
@@ -1937,7 +1954,10 @@ export const CapturaResultadosPage: React.FC = () => {
             <VistaPreviaInforme
               ordenId={ordenId}
               payload={payloadVistaPrevia}
-              habilitada={!cargando && captura.orden.estado_trabajo !== "PUBLICADA" && ordenDetalle?.estado_trabajo !== "PUBLICADA" && !captura.orden.bloqueada}
+              habilitada={!cargando && (esEdicionInforme || (ordenDetalle?.estado_trabajo !== "PUBLICADA" && !captura.orden.bloqueada))}
+              pausada={estadoGuardado === "modificado" || estadoGuardado === "guardando"}
+              folioEdicion={esEdicionInforme ? folioEdicion ?? undefined : undefined}
+              edicionId={esEdicionInforme ? idEdicion ?? undefined : undefined}
             />
           </div>
         </div>
@@ -1975,7 +1995,9 @@ export const CapturaResultadosPage: React.FC = () => {
           <div className="lis-modal-card" style={{ maxWidth: "520px" }}>
             <div className="lis-modal-header">
               <h3 className="lis-modal-title">
-                {resultadoPublicacion ? "¡Orden Publicada Exitosamente!" : "Publicar Informe Oficial"}
+                {resultadoPublicacion
+                  ? esEdicionInforme ? "Corrección publicada" : "Orden publicada"
+                  : esEdicionInforme ? `Publicar corrección del folio ${folioEdicion}` : "Publicar informe oficial"}
               </h3>
               <button
                 type="button"
@@ -1996,7 +2018,9 @@ export const CapturaResultadosPage: React.FC = () => {
               {resultadoPublicacion ? (
                 <div style={{ textAlign: "center", padding: "10px 0" }}>
                   <MarcaLaboratorio className="lis-publication-mark" />
-                  <h4 style={{ color: "var(--action-bg)", marginBottom: "6px" }}>Documento Oficial Emitido</h4>
+                  <h4 style={{ color: "var(--action-bg)", marginBottom: "6px" }}>
+                    {esEdicionInforme ? "Nueva versión oficial emitida" : "Documento oficial emitido"}
+                  </h4>
                   <div
                     style={{
                       fontFamily: "monospace",
@@ -2014,17 +2038,29 @@ export const CapturaResultadosPage: React.FC = () => {
                     FOLIO: {resultadoPublicacion.folio}
                   </div>
                   <p style={{ fontSize: "12.5px", color: "var(--text-muted)", lineHeight: 1.5 }}>
-                    El informe oficial ya está disponible para consulta e impresión con su folio.
+                    {esEdicionInforme
+                      ? "La versión corregida ya está disponible. La anterior quedó en Papelera y no volverá al historial vigente."
+                      : "El informe oficial ya está disponible para consulta e impresión con su folio."}
                   </p>
                 </div>
               ) : (
                 <>
-                  {publicando && <CargaLaboratorio mensaje="Emitiendo el informe oficial…" />}
+                  {publicando && <CargaLaboratorio mensaje={esEdicionInforme ? "Publicando la corrección…" : "Emitiendo el informe oficial…"} />}
                   <p style={{ fontSize: "13px", color: "var(--text-main)", marginBottom: "12px", lineHeight: 1.5 }}>
-                    Está a punto de emitir el <strong>informe oficial inmutable</strong>. Una vez publicado, se le asignará un <strong>folio secuencial único</strong> y sus resultados quedarán congelados para impresión.
+                    {esEdicionInforme
+                      ? <>Se publicará la corrección como una nueva versión inmutable. La versión vigente pasará a Papelera en la misma transacción; el folio se conserva.</>
+                      : <>Está a punto de emitir el <strong>informe oficial inmutable</strong>. Una vez publicado, se le asignará un <strong>folio secuencial único</strong> y sus resultados quedarán congelados para impresión.</>}
                   </p>
 
-                  <p className="lis-input-hint">Se publican únicamente los campos utilizados. Las observaciones son opcionales.</p>
+                  <p className="lis-input-hint">
+                    Se publicarán {publicacion.resultados_incluidos} resultado{publicacion.resultados_incluidos === 1 ? "" : "s"} de {publicacion.estudios_incluidos.length} estudio{publicacion.estudios_incluidos.length === 1 ? "" : "s"}. Se omiten los campos no utilizados. Las observaciones son opcionales.
+                  </p>
+
+                  {publicacion.estudios_omitidos.length > 0 && (
+                    <div className="lis-alert lis-alert-warning" style={{ fontSize: "12.5px", marginBottom: "12px" }}>
+                      No aparecerán por estar vacíos o sin resultados íntegros: {publicacion.estudios_omitidos.join(", ")}.
+                    </div>
+                  )}
 
                   {errorPublicacion && (
                     <div className="lis-alert lis-alert-error" style={{ fontSize: "12.5px", marginBottom: "12px" }}>
@@ -2032,7 +2068,7 @@ export const CapturaResultadosPage: React.FC = () => {
                     </div>
                   )}
 
-                  {usuario?.rol === "BIOQUIMICO" && ordenDetalle && ordenDetalle.autor?.id !== usuario?.id && (
+                  {(usuario?.rol === "BIOQUIMICO" || usuario?.rol === "JEFE_BIOQUIMICO") && ordenDetalle && ordenDetalle.autor?.id !== usuario?.id && (
                     <div className="lis-form-group" style={{ marginTop: "10px" }}>
                       <label className="lis-label" htmlFor="pub-urgencia-input">
                         Justificativo de Urgencia (No es el autor original de la orden):
@@ -2078,7 +2114,7 @@ export const CapturaResultadosPage: React.FC = () => {
                     onClick={handleConfirmarPublicacion}
                     disabled={publicando}
                   >
-                    {publicando ? "Emitiendo Folio…" : "Confirmar y Publicar"}
+                    {publicando ? "Publicando…" : esEdicionInforme ? "Confirmar corrección" : "Confirmar y publicar"}
                   </button>
                 </>
               )}

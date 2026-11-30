@@ -43,6 +43,7 @@
     .watermark { position: fixed; z-index: -10; top: 45mm; left: 30mm; width: 155mm; height: 155mm; object-fit: contain; opacity: .065; }
     .institution-watermark { position: fixed; z-index: -11; top: 61mm; left: 51mm; width: 112mm; height: 112mm; object-fit: contain; opacity: .055; }
     .watermark-pending { position: fixed; z-index: -9; top: 78mm; left: 24mm; width: 168mm; height: 58mm; object-fit: contain; opacity: .72; }
+    .consultation-mark { position: fixed; z-index: 20; top: 132mm; left: 8mm; width: 200mm; transform: rotate(-31deg); color: rgba(125, 24, 35, .32); font-size: 12pt; font-weight: 800; letter-spacing: .06em; text-align: center; }
     .document-meta { display: flex; align-items: start; justify-content: space-between; gap: 8mm; border-bottom: .4mm solid #a51c27; padding: 0 0 2mm; margin-bottom: 3mm; }
     .document-meta h1 { margin: 0; color: #a51c27; font-size: 15pt; letter-spacing: .04em; }
     .folio { font: 700 10pt "DejaVu Sans Mono", monospace; text-align: right; }
@@ -52,6 +53,7 @@
     .label { display: block; color: #666666; font-size: 7pt; font-weight: 600; text-transform: uppercase; letter-spacing: .025em; }
     .value { font-weight: 650; }
     .study { margin: 0 0 4mm; break-inside: avoid; page-break-inside: avoid; }
+    .study.is-first { break-inside: auto; page-break-inside: auto; }
     .study.is-oversized { break-inside: auto; page-break-inside: auto; }
     .study.is-oversized:not(.is-first) { break-before: page; page-break-before: always; }
     .study.is-oversized table.serologia { break-inside: auto; page-break-inside: auto; }
@@ -59,12 +61,13 @@
     .section-title { margin: 1.5mm 0 1mm; padding: 1mm 1.5mm; background: #f7f7f7; border-bottom: .2mm solid #cccccc; font-size: 8pt; font-weight: 700; color: #555555; text-transform: uppercase; break-after: avoid; page-break-after: avoid; }
     table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8pt; }
     thead { display: table-header-group; }
+    thead th { text-align: left; text-transform: uppercase; }
     table.serologia { break-inside: avoid; page-break-inside: avoid; }
     th { background: #ededed; border: .2mm solid #bfbfbf; padding: 1.3mm 1.6mm; color: #444444; font-size: 7.4pt; text-align: left; }
     td { border: .2mm solid #d0d0d0; padding: 1.25mm 1.6mm; vertical-align: middle; overflow-wrap: anywhere; }
     tbody tr:nth-child(even) { background: #fafafa; }
     tr { break-inside: avoid; page-break-inside: avoid; }
-    td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
+    td.numeric { text-align: left; font-variant-numeric: tabular-nums; }
     .text-list th:first-child { width: 36%; }
     .text-list.solo-resultado th:first-child { width: auto; }
     .text-list .text-result { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -72,11 +75,11 @@
     .hemograma .relative { width: 13%; }
     .hemograma .absolute { width: 16%; }
     .hemograma .reference { width: 25%; }
-    .hemograma .flag { width: 12%; text-align: center; }
+    .hemograma .flag { width: 12%; text-align: left; }
     .normal { color: #333333; font-weight: 600; }
     .alto { color: #991b1b; font-weight: 700; }
     .bajo { color: #7f1d2d; font-weight: 700; }
-    .differential-total { margin: 1.5mm 0 3mm; padding: 1.5mm 2mm; border-top: .2mm solid #bfbfbf; text-align: right; color: #444444; font-size: 7.5pt; }
+    .differential-total { margin: 1.5mm 0 3mm; padding: 1.5mm 2mm; border-top: .2mm solid #bfbfbf; text-align: left; color: #444444; font-size: 7.5pt; }
     .note { margin: 1.5mm 0 0; padding: 2mm 2.5mm; border-left: .8mm solid #ad4954; background: #fff7f7; white-space: pre-wrap; overflow-wrap: anywhere; }
     .conclusion { margin-top: 4mm; padding: 3mm; border: .25mm solid #bfbfbf; background: #f7f7f7; white-space: pre-wrap; overflow-wrap: anywhere; }
     .timing { margin: 2mm 0 0; font: 8pt "DejaVu Sans", sans-serif; text-align: left; }
@@ -106,6 +109,7 @@
   <img class="watermark" src="logo-labmet.png" alt="">
   <img class="institution-watermark" src="marca-agua-institucional.svg" alt="">
   {% if not aprobado %}<img class="watermark-pending" src="marca-agua-no-aprobado.svg" alt="">{% endif %}
+  {% if consulta %}<div class="consultation-mark">SOLO CONSULTA · {{ consulta }}</div>{% endif %}
   <header class="running-header">
     <div class="header-content">
       <div class="header-brand header-brand-lab"><img class="logo-labmet" src="logo-labmet.png" alt="LABMET"></div>
@@ -190,7 +194,14 @@
       {% else %}
       {% for seccion in estudio.secciones %}
         {% if seccion.grupo and seccion.grupo not in ["GENERAL", "DIFERENCIAL", "TROPONINA"] %}<h3 class="section-title">{{ 'SEROLOGIA' if seccion.grupo == 'PARASITOLOGIA' and (seccion.columnas.muestra or seccion.columnas.metodo) else 'PARASITOLOGÍA' if seccion.grupo == 'PARASITOLOGIA' else seccion.grupo.replace('_', ' ') }}</h3>{% endif %}
-        {% if seccion.formato == "MUESTRAS_SERIADAS" %}
+        {% if estudio.codigo == "EGO" %}
+        <table class="text-list ego-list" aria-label="{{ seccion.grupo.replace('_', ' ') }}">
+          <thead><tr><th>Parámetro</th><th>Resultado</th>{% if seccion.columnas.unidad %}<th>Unidad</th>{% endif %}</tr></thead>
+          <tbody>{% for row in seccion.filas %}<tr>
+            <td>{{ row.nombre }}</td><td class="text-result">{{ row.valor }}</td>{% if seccion.columnas.unidad %}<td>{{ row.unidad }}</td>{% endif %}
+          </tr>{% endfor %}</tbody>
+        </table>
+        {% elif seccion.formato == "MUESTRAS_SERIADAS" %}
         <table class="text-list samples-list" aria-label="Muestras de coproparasitológico seriado">
           <thead><tr><th style="width:18%">Muestra</th><th style="width:24%">Fecha y hora</th>{% if seccion.tiene_turno %}<th style="width:14%">Turno</th>{% endif %}<th>Resultado</th></tr></thead>
           <tbody>{% for row in seccion.filas %}<tr><td>{{ row.nombre }}</td><td>{{ row.fecha }}</td>{% if seccion.tiene_turno %}<td>{{ row.turno }}</td>{% endif %}<td class="text-result">{{ row.valor }}</td></tr>{% endfor %}</tbody>
@@ -204,6 +215,11 @@
         <table class="text-list" aria-label="{{ seccion.grupo.replace('_', ' ') }}">
           <thead><tr><th>Campo</th><th>Resultado</th></tr></thead>
           <tbody>{% for row in seccion.filas %}<tr><td>{{ row.nombre }}</td><td class="text-result">{{ row.valor }}</td></tr>{% endfor %}</tbody>
+        </table>
+        {% elif seccion.formato == "PERFIL_TOXICOLOGICO" %}
+        <table class="serologia" aria-label="Perfil toxicológico">
+          <thead><tr><th>Parámetro</th><th style="width:30%">Método</th><th style="width:16%">Muestra</th><th style="width:20%">Resultado</th></tr></thead>
+          <tbody>{% for row in seccion.filas %}<tr><td>{{ row.nombre }}</td><td>{{ row.metodo }}</td><td>{{ row.muestra }}</td><td class="numeric">{{ row.valor }}</td></tr>{% endfor %}</tbody>
         </table>
         {% elif seccion.formato == "SELECCION_SIMPLE" %}
         <table class="text-list" aria-label="{{ seccion.grupo.replace('_', ' ') if seccion.grupo else estudio.nombre }}">
@@ -221,14 +237,14 @@
         {% if seccion.suma_diferencial is not none %}<div class="differential-total"><strong>Suma del diferencial:</strong> {{ seccion.suma_diferencial }} %</div>{% endif %}
         {% elif estudio.codigo == "INMUNOSEROLOGIA" or (estudio.codigo == "COAGULOGRAMA" and seccion.grupo == "GRUPO_SANGUINEO" and seccion.columnas) %}
         <table class="serologia">
-          <thead><tr><th>Parámetro</th>{% if seccion.columnas.muestra %}<th style="width:13%">Muestra</th>{% endif %}{% if seccion.columnas.metodo %}<th style="width:24%">Método</th>{% endif %}{% if seccion.columnas.unidad %}<th style="width:12%">Unidad</th>{% endif %}{% if seccion.columnas.referencia %}<th style="width:24%">V. Ref.</th>{% endif %}<th style="width:20%;text-align:right">Resultado</th></tr></thead>
+          <thead><tr><th>Parámetro</th>{% if seccion.columnas.muestra %}<th style="width:13%">Muestra</th>{% endif %}{% if seccion.columnas.metodo %}<th style="width:24%">Método</th>{% endif %}{% if seccion.columnas.unidad %}<th style="width:12%">Unidad</th>{% endif %}{% if seccion.columnas.referencia %}<th style="width:24%">V. Ref.</th>{% endif %}<th style="width:20%">Resultado</th></tr></thead>
           <tbody>{% for row in seccion.filas %}<tr>
             <td>{{ row.nombre }}</td>{% if seccion.columnas.muestra %}<td>{{ row.muestra }}</td>{% endif %}{% if seccion.columnas.metodo %}<td>{{ row.metodo }}</td>{% endif %}{% if seccion.columnas.unidad %}<td>{{ row.unidad }}</td>{% endif %}{% if seccion.columnas.referencia %}<td>{{ row.referencia }}</td>{% endif %}<td class="numeric">{{ row.valor }}</td>
           </tr>{% endfor %}</tbody>
         </table>
         {% else %}
         <table>
-          <thead><tr><th style="width:34%">Parámetro</th><th style="width:24%;text-align:right">Resultado</th><th style="width:13%">Unidad</th><th style="width:20%">Valor de referencia</th><th style="width:9%;text-align:center">Bandera</th></tr></thead>
+          <thead><tr><th style="width:34%">Parámetro</th><th style="width:24%">Resultado</th><th style="width:13%">Unidad</th><th style="width:20%">Valor de referencia</th><th style="width:9%">Bandera</th></tr></thead>
           <tbody>{% for row in seccion.filas %}<tr>
             <td>{{ row.nombre }}</td><td class="numeric">{{ row.valor }}</td><td>{{ row.unidad }}</td><td>{{ row.referencia or '' }}</td>
             <td class="flag {% if row.bandera == 'ALTO' %}alto{% elif row.bandera == 'BAJO' %}bajo{% elif row.bandera == 'NORMAL' %}normal{% endif %}">{% if row.bandera == 'ALTO' %}▲ Alto{% elif row.bandera == 'BAJO' %}▼ Bajo{% elif row.bandera == 'NORMAL' %}Normal{% endif %}</td>
@@ -237,11 +253,11 @@
         {% endif %}
       {% endfor %}
       {% endif %}
-      {% if estudio.observaciones %}<div class="note"><strong>Nota del estudio:</strong> {{ estudio.observaciones }}</div>{% endif %}
+      {% if estudio.observaciones %}<div class="note"><strong>NOTAS SOBRE EL ESTUDIO</strong><br>{{ estudio.observaciones }}</div>{% endif %}
     </section>
     {% endfor %}
 
-    {% if orden.observaciones %}<section class="conclusion"><strong>OBSERVACIONES CLÍNICAS Y CONCLUSIONES</strong><br>{{ orden.observaciones }}</section>{% endif %}
+    {% if orden.observaciones %}<section class="conclusion"><strong>CONCLUSION</strong><br>{{ orden.observaciones }}</section>{% endif %}
 
   </main>
 </body>

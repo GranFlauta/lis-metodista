@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from "./client";
+import type { RolUsuario } from "../utils/roles";
 
 export interface UsuarioDetalle {
   id: number;
@@ -16,9 +17,10 @@ export interface UsuarioDetalle {
   nombre_completo: string;
   correo: string | null;
   matricula_profesional: string | null;
-  rol: "ADMIN" | "BIOQUIMICO";
+  rol: RolUsuario;
   debe_cambiar_password: boolean;
   activo: boolean;
+  escritura_habilitada: boolean;
   ultimo_login: string | null;
   creado_en: string;
 }
@@ -31,7 +33,7 @@ export interface UsuarioCreatePayload {
   apellido_materno?: string | null;
   correo?: string | null;
   matricula_profesional?: string | null;
-  rol: "ADMIN" | "BIOQUIMICO";
+  rol: RolUsuario;
 }
 
 export interface UsuarioUpdatePayload {
@@ -40,7 +42,7 @@ export interface UsuarioUpdatePayload {
   apellido_materno?: string | null;
   correo?: string | null;
   matricula_profesional?: string | null;
-  rol?: "ADMIN" | "BIOQUIMICO";
+  rol?: RolUsuario;
   ci?: string;
 }
 
@@ -109,5 +111,16 @@ export async function reactivarUsuarioApi(id: number): Promise<void> {
 export async function resetPasswordUsuarioApi(id: number): Promise<ResetPasswordResponse> {
   return apiClient<ResetPasswordResponse>(`/api/usuarios/${id}/reset-password`, {
     method: "POST",
+  });
+}
+
+export async function cambiarAccesoEscrituraApi(
+  id: number,
+  habilitada: boolean,
+  motivo: string,
+): Promise<UsuarioDetalle> {
+  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}/acceso-escritura`, {
+    method: "PUT",
+    body: JSON.stringify({ habilitada, motivo }),
   });
 }

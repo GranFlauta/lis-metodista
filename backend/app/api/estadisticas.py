@@ -1,3 +1,4 @@
+from app.api.deps import require_clinical
 """Estadísticas de órdenes iniciadas en un período, agregadas en PostgreSQL."""
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -10,11 +11,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import obtener_ip_cliente, registrar_evento_seguridad, require_auth
 from app.core.clock import ahora
 from app.core.database import get_db
+from app.core.roles import CLINICAL_ROLES, WORKING_ROLES, can_supervise, supervision_action
 from app.core.errors import ProhibidoError, ValidacionError
 from app.models.user import Rol, Usuario
 from app.schemas.estadistica import EstadisticaResponse, FiltroRespuesta
 
-router = APIRouter(prefix="/api/estadisticas", tags=["Estadísticas"])
+router = APIRouter(prefix="/api/estadisticas", tags=["Estadísticas"], dependencies=[Depends(require_clinical)])
 ZONA = ZoneInfo("America/La_Paz")
 
 # Una fila por orden. Las reediciones y las impresiones no suman entregas.
@@ -57,9 +59,9 @@ def obtener_estadisticas(
     current_user: Usuario = Depends(require_auth),
 ) -> dict:
     rol = current_user.rol.nombre
-    if rol not in {"ADMIN", "BIOQUIMICO"}:
+    if rol not in CLINICAL_ROLES:
         raise ProhibidoError()
-    es_admin = rol == "ADMIN"
+    es_admin = can_supervise(current_user)
     if not es_admin:
         if id_autor is not None and id_autor != current_user.id_usuario:
             raise ProhibidoError("Sólo puede consultar las estadísticas de sus propias órdenes.")
@@ -152,7 +154,7 @@ def obtener_estadisticas(
         "fecha": desde + timedelta(days=i), "iniciadas": 0, "publicadas": 0,
     }) for i in range((hasta - desde).days + 1)]
 
-    profesionales_db = db.query(Usuario).join(Rol).filter(Rol.nombre == "BIOQUIMICO")
+    profesionales_db = db.query(Usuario).join(Rol).filter(Rol.nombre.in_(WORKING_ROLES))
     if not es_admin:
         profesionales_db = profesionales_db.filter(Usuario.id_usuario == current_user.id_usuario)
     profesionales = [{
@@ -162,7 +164,7 @@ def obtener_estadisticas(
     } for usuario in profesionales_db.order_by(Usuario.apellido_paterno, Usuario.nombres).all()]
 
     if es_admin and resumen["ordenes"]:
-        registrar_evento_seguridad(db, accion="ADMIN_VE_PRIVADO", id_usuario=current_user.id_usuario,
+        registrar_evento_seguridad(db, accion=supervision_action(current_user), id_usuario=current_user.id_usuario,
             ip=obtener_ip_cliente(request), detalle={"modulo": "estadisticas", "solo_agregados": True,
                 "desde": desde.isoformat(), "hasta": hasta.isoformat(), "id_autor": id_autor})
         db.commit()

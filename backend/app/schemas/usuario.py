@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from app.core.roles import ROLES
 
 
 class UsuarioCreate(BaseModel):
@@ -33,7 +34,7 @@ class UsuarioCreate(BaseModel):
     matricula_profesional: str | None = Field(default=None, max_length=50)
     rol: str = Field(
         default="BIOQUIMICO",
-        description="Rol: ADMIN o BIOQUIMICO.",
+        description="Rol: ADMIN, BIOQUIMICO, JEFE_BIOQUIMICO o VISITANTE.",
     )
 
     @field_validator("usuario")
@@ -45,6 +46,13 @@ class UsuarioCreate(BaseModel):
                 "El usuario debe tener entre 3 y 40 caracteres y solo contener letras minúsculas, números, '.', '-' o '_'."
             )
         return login
+
+    @field_validator("rol")
+    @classmethod
+    def validar_rol(cls, value: str) -> str:
+        if value not in ROLES:
+            raise ValueError("Rol no permitido.")
+        return value
 
     @field_validator("correo")
     @classmethod
@@ -68,6 +76,13 @@ class UsuarioUpdate(BaseModel):
     matricula_profesional: str | None = Field(default=None, max_length=50)
     rol: str | None = Field(default=None)
     ci: str | None = Field(default=None, min_length=5, max_length=30)
+
+    @field_validator("rol")
+    @classmethod
+    def validar_rol(cls, value: str | None) -> str | None:
+        if value is not None and value not in ROLES:
+            raise ValueError("Rol no permitido.")
+        return value
 
     @field_validator("correo")
     @classmethod
@@ -95,6 +110,7 @@ class UsuarioDetalleResponse(BaseModel):
     rol: str
     debe_cambiar_password: bool
     activo: bool
+    escritura_habilitada: bool
     ultimo_login: datetime | None = None
     creado_en: datetime
 
@@ -122,3 +138,10 @@ class UsuarioCreadoResponse(UsuarioDetalleResponse):
 class ResetPasswordResponse(BaseModel):
     """Respuesta tras POST /api/usuarios/{id}/reset-password (§6.3)."""
     password_temporal: str
+
+
+class AccesoEscrituraUpdate(BaseModel):
+    """Cambio auditado entre trabajo clínico y acceso exclusivamente de lectura."""
+
+    habilitada: bool
+    motivo: str = Field(..., min_length=5, max_length=300)

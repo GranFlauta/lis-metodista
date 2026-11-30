@@ -1,10 +1,10 @@
 /**
- * Creación de Órdenes Clínicas en una sola pantalla (3 zonas en fila).
+ * Creación de órdenes clínicas en una sola pantalla, organizada por bloques.
  * PROMPT_FASE_3_6_UX.md §6.3 y §6.4, docs/UX_GUIDE.md §2.
  */
 
 import React, { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   EstudioCatalogo,
   obtenerEstudiosCatalogoApi,
@@ -21,15 +21,15 @@ import {
 } from "../../api/pacientes";
 import {
   crearOrdenApi,
-  EstudioItemCreate,
   OrdenCreatePayload,
-  listarOrdenesApi,
-  OrdenListItem,
 } from "../../api/ordenes";
 import { ApiError } from "../../api/client";
 import { capitalizarNombrePropio } from "../../utils/formatoTexto";
-import { resumenEstudiosPerfil, SeleccionSubestudios } from "../../components/EstudiosPerfil";
+import { nombrePerfilVisible, resumenEstudiosPerfil, SeleccionSubestudios } from "../../components/EstudiosPerfil";
 import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
+import { Icono } from "../../components/Icono";
+import { ordenarEstudiosNuevaOrden, textoTickerEstudio } from "./presentacionNuevaOrden";
+import { construirEstudiosPayload, hayEstudiosValidosParaOrden } from "./seleccionNuevaOrden";
 
 function obtenerFechaHoraActualLocal(): string {
   const d = new Date();
@@ -105,12 +105,10 @@ export const NuevaOrdenPage: React.FC = () => {
   const [busqueda, setBusqueda] = useState<string>("");
   const [pacientesExistentes, setPacientesExistentes] = useState<PacienteDetalle[]>([]);
   const [cargandoPacientes, setCargandoPacientes] = useState<boolean>(false);
-
-  // Órdenes recientes del sistema (§7)
-  const [ordenesRecientes, setOrdenesRecientes] = useState<OrdenListItem[]>([]);
-  const [cargandoRecientes, setCargandoRecientes] = useState<boolean>(false);
-  const [filtroRecientesTexto, setFiltroRecientesTexto] = useState<string>("");
-  const [filtroRecientesEstado, setFiltroRecientesEstado] = useState<string>("TODAS");
+  const [pacientesDropdownAbierto, setPacientesDropdownAbierto] = useState<boolean>(false);
+  const pacientesRecientes = [...pacientesExistentes].sort(
+    (a, b) => Date.parse(b.creado_en) - Date.parse(a.creado_en),
+  );
 
   // Formulario nuevo paciente
   const [nuevoSinCi, setNuevoSinCi] = useState<boolean>(false);
@@ -128,7 +126,7 @@ export const NuevaOrdenPage: React.FC = () => {
   const [perfilActivo, setPerfilActivo] = useState<string>("");
   const [estudiosSeleccionados, setEstudiosSeleccionados] = useState<Set<string>>(new Set());
   const [gruposInmunosero, setGruposInmunosero] = useState<Set<string>>(new Set());
-  const estudiosParaSeleccion = catalogoParaSeleccion(estudiosCatalogo);
+  const estudiosParaSeleccion = ordenarEstudiosNuevaOrden(catalogoParaSeleccion(estudiosCatalogo));
   const catalogoTieneParasitologiaIndependiente = estudiosCatalogo.some((estudio) => estudio.codigo === "PARASITOLOGIA");
   const catalogoTieneGrupoParasitologiaLegado = estudiosCatalogo
     .find((estudio) => estudio.codigo === "INMUNOSEROLOGIA")
@@ -163,30 +161,10 @@ export const NuevaOrdenPage: React.FC = () => {
     }
   };
 
-  // Cargar órdenes recientes del sistema
-  const cargarOrdenesRecientes = async () => {
-    setCargandoRecientes(true);
-    try {
-      const resp = await listarOrdenesApi({ limit: 30 });
-      setOrdenesRecientes(resp.items);
-    } catch {
-      setOrdenesRecientes([]);
-    } finally {
-      setCargandoRecientes(false);
-    }
-  };
-
-  // Reiniciar formulario para una nueva orden sin perder sesión (§7)
-  const handleReiniciarFormulario = () => {
-    setPacienteSeleccionado(null);
-    setModoCrearNuevo(false);
-    setEstudiosSeleccionados(new Set());
-    setGruposInmunosero(new Set());
-    setPerfilActivo("");
-    setMedicoSolicitante("");
-    setPieza("");
+  const seleccionarPaciente = (paciente: PacienteDetalle) => {
+    setPacienteSeleccionado(paciente);
     setBusqueda("");
-    setEdadPacienteSeleccionadoManual("");
+    setPacientesDropdownAbierto(false);
   };
 
   // 1. Cargar catálogo clínico y datos iniciales al montar
@@ -215,7 +193,6 @@ export const NuevaOrdenPage: React.FC = () => {
     }
     cargarCat();
     cargarPacientesExistentes();
-    cargarOrdenesRecientes();
     return () => {
       montado = false;
     };
@@ -359,6 +336,11 @@ export const NuevaOrdenPage: React.FC = () => {
     }
   };
 
+  const handleLimpiarGruposInmunosero = () => {
+    setGruposInmunosero(new Set());
+    setPerfilActivo("");
+  };
+
   // Validación para habilitar el botón "Continuar"
   const pacienteValido = Boolean(
     (pacienteSeleccionado && (
@@ -372,9 +354,7 @@ export const NuevaOrdenPage: React.FC = () => {
       (nuevoFechaNac || nuevoEdadAnios.trim()))
   );
 
-  const estudiosValidos =
-    estudiosSeleccionados.size > 0 &&
-    (!estudiosSeleccionados.has("INMUNOSEROLOGIA") || gruposInmunosero.size > 0);
+  const estudiosValidos = hayEstudiosValidosParaOrden(estudiosSeleccionados, gruposInmunosero);
 
   const puedeContinuar = pacienteValido && estudiosValidos;
 
@@ -398,29 +378,11 @@ export const NuevaOrdenPage: React.FC = () => {
     // 1. Estudios payload
     const compatibilidadParasitologiaLegada =
       !catalogoTieneParasitologiaIndependiente && catalogoTieneGrupoParasitologiaLegado;
-    const codigosPayload = Array.from(estudiosSeleccionados).filter(
-      (codigo) => !(codigo === "PARASITOLOGIA" && compatibilidadParasitologiaLegada)
+    const estudiosPayload = construirEstudiosPayload(
+      estudiosSeleccionados,
+      gruposInmunosero,
+      compatibilidadParasitologiaLegada,
     );
-    const estudiosPayload: EstudioItemCreate[] = codigosPayload.map((codigo) => {
-      if (codigo === "INMUNOSEROLOGIA") {
-        const grupos = new Set(gruposInmunosero);
-        if (compatibilidadParasitologiaLegada && estudiosSeleccionados.has("PARASITOLOGIA")) {
-          grupos.add("PARASITOLOGIA");
-        }
-        return {
-          codigo,
-          grupos: Array.from(grupos),
-        };
-      }
-      return { codigo };
-    });
-    if (
-      compatibilidadParasitologiaLegada &&
-      estudiosSeleccionados.has("PARASITOLOGIA") &&
-      !estudiosSeleccionados.has("INMUNOSEROLOGIA")
-    ) {
-      estudiosPayload.push({ codigo: "INMUNOSEROLOGIA", grupos: ["PARASITOLOGIA"] });
-    }
 
     // 2. Paciente payload si es nuevo o edad manual
     let pacPayload: PacienteCreatePayload | null = null;
@@ -523,44 +485,19 @@ export const NuevaOrdenPage: React.FC = () => {
     ? parseInt(nuevoEdadAnios, 10)
     : null;
 
-  const ordenesFiltradas = ordenesRecientes.filter((ord) => {
-    if (filtroRecientesEstado === "PUBLICADA" && ord.estado_trabajo !== "PUBLICADA") return false;
-    if (filtroRecientesEstado === "PENDIENTE" && ord.estado_trabajo === "PUBLICADA") return false;
-    if (!filtroRecientesTexto.trim()) return true;
-    const q = filtroRecientesTexto.toLowerCase();
-    const nombre = `${ord.paciente.nombres} ${ord.paciente.apellido_paterno} ${ord.paciente.apellido_materno || ""}`.toLowerCase();
-    const ci = (ord.paciente.ci || "").toLowerCase();
-    const idStr = String(ord.numero_orden_paciente || ord.id);
-    return nombre.includes(q) || ci.includes(q) || idStr.includes(q);
-  });
-
   return (
-    <div className="lis-page-container" style={{ padding: "0 0 24px 0" }}>
+    <div className="lis-page-container lis-new-order-page" style={{ padding: "0 0 12px 0" }}>
       <form onSubmit={handleContinuar} className="lis-nueva-orden-layout">
-        {/* CABECERA SUPERIOR: SECCIÓN 1 (PACIENTE) Y SECCIÓN 2 (DATOS DE LA ORDEN) */}
-        <div className="lis-nueva-orden-cabecera">
-          {/* SECCIÓN 1: PACIENTE */}
-          <section className="lis-cabecera-card lis-cabecera-paciente" aria-label="Sección 1: Paciente">
-            <div className="lis-zone-header">
-              <h2 className="lis-zone-title">
-                <span className="lis-zone-badge">1</span>
-                Paciente
-              </h2>
-              {pacienteSeleccionado && (
-                <button
-                  type="button"
-                  className="lis-btn lis-btn-text lis-btn-sm"
-                  onClick={() => {
-                    setPacienteSeleccionado(null);
-                    setEdadPacienteSeleccionadoManual("");
-                  }}
-                >
-                  Cambiar
-                </button>
-              )}
-            </div>
-
+        <section className="lis-order-data-block" aria-label="Datos de la orden">
+          <div className="lis-order-block-header"><h2>Datos de la orden</h2></div>
+          <div className="lis-nueva-orden-cabecera">
+          <section className="lis-cabecera-card lis-cabecera-paciente" aria-label="Paciente">
             <div className="lis-zone-content">
+              <div className="lis-patient-field-label">
+                <label htmlFor={!pacienteSeleccionado && !modoCrearNuevo ? "buscador-paciente-input" : undefined}>
+                  Paciente
+                </label>
+              </div>
               {/* 1A: Paciente Seleccionado */}
               {pacienteSeleccionado ? (
                 <div>
@@ -569,6 +506,16 @@ export const NuevaOrdenPage: React.FC = () => {
                       <span className="lis-paciente-compact-nombre">
                         {pacienteSeleccionado.apellido_paterno} {pacienteSeleccionado.apellido_materno || ""}, {pacienteSeleccionado.nombres}
                       </span>
+                      <button
+                        type="button"
+                        className="lis-btn lis-btn-text lis-btn-sm"
+                        onClick={() => {
+                          setPacienteSeleccionado(null);
+                          setEdadPacienteSeleccionadoManual("");
+                        }}
+                      >
+                        Cambiar
+                      </button>
                     </div>
                     <div className="lis-paciente-compact-meta">
                       <span>{pacienteSeleccionado.sin_ci ? "Sin CI" : `CI: ${pacienteSeleccionado.ci}${pacienteSeleccionado.ci_complemento ? `-${pacienteSeleccionado.ci_complemento}` : ""}`}</span>
@@ -631,86 +578,75 @@ export const NuevaOrdenPage: React.FC = () => {
               ) : !modoCrearNuevo ? (
                 /* 1B: Buscador de paciente y lista con scroll (§7) */
                 <div className="lis-paciente-search-wrap">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                    <label htmlFor="buscador-paciente-input" style={{ fontSize: "12.5px", fontWeight: 700 }}>
-                      Buscar paciente existente
-                    </label>
+                  <div className="lis-paciente-search-control">
+                    <input
+                      id="buscador-paciente-input"
+                      type="search"
+                      value={busqueda}
+                      onChange={(e) => setBusqueda(e.target.value)}
+                      onClick={() => setPacientesDropdownAbierto(true)}
+                      onFocus={() => setPacientesDropdownAbierto(true)}
+                      placeholder="Buscar por CI o apellidos..."
+                      autoComplete="off"
+                      autoFocus
+                      aria-controls="lis-patient-picker"
+                      aria-expanded={pacientesDropdownAbierto}
+                    />
                     <button
                       type="button"
-                      className="lis-btn lis-btn-text"
-                      style={{ padding: 0, fontSize: "12px", fontWeight: 700, color: "var(--primary)" }}
+                      className="lis-paciente-create-button"
                       onClick={() => {
                         setModoCrearNuevo(true);
                         setBusqueda("");
                       }}
                     >
-                      + Crear paciente nuevo
+                      + Crear
                     </button>
                   </div>
-                  <input
-                    id="buscador-paciente-input"
-                    type="search"
-                    value={busqueda}
-                    onChange={(e) => setBusqueda(e.target.value)}
-                    placeholder="Filtrar por CI o apellidos..."
-                    autoComplete="off"
-                    autoFocus
-                    style={{ width: "100%", padding: "5px 8px", fontSize: "13px" }}
-                  />
 
                   {/* Lista con scroll de pacientes existentes sin romper la ventana (§7) */}
-                  <div
+                  {pacientesDropdownAbierto && <div
+                    id="lis-patient-picker"
                     className="lis-table-responsive lis-patient-picker"
-                    style={{
-                      marginTop: "8px",
-                      maxHeight: "180px",
-                      overflowY: "auto",
-                      overscrollBehavior: "contain",
-                      border: "1px solid var(--border-color)",
-                      borderRadius: "var(--radius)",
-                      backgroundColor: "var(--bg-card, #ffffff)",
-                    }}
+                    role="region"
+                    aria-label="Pacientes recientes"
                   >
                     <table className="lis-table lis-table-dense" aria-label="Elegir paciente">
-                    <thead><tr><th scope="col">Paciente</th><th scope="col">CI</th><th scope="col">Sexo</th><th scope="col">Nacimiento</th><th scope="col">Acción</th></tr></thead>
-                    <tbody>{cargandoPacientes ? (
-                      <tr><td colSpan={5}><CargaLaboratorio compacta mensaje="Cargando pacientes…" /></td></tr>
-                    ) : pacientesExistentes.length === 0 ? (
-                      <tr><td colSpan={5} className="lis-text-muted">
-                        {busqueda ? "No se encontraron pacientes" : "No hay pacientes disponibles"}
-                      </td></tr>
-                    ) : (
-                      pacientesExistentes.map((p) => (
-                        <tr
-                          key={p.id}
-                          onClick={() => {
-                            setPacienteSeleccionado(p);
-                            setBusqueda("");
-                          }}
-                          className="lis-paciente-list-item"
-                        >
-                          <td>
-                            <strong style={{ fontSize: "12.5px", display: "block", color: "var(--text-main)" }}>
-                              {p.apellido_paterno} {p.apellido_materno || ""}, {p.nombres}
-                            </strong>
-                          </td>
-                          <td>{p.sin_ci ? "Sin CI" : `${p.ci}${p.ci_complemento ? `-${p.ci_complemento}` : ""}`}</td>
-                          <td>{p.sexo}</td>
-                          <td>{p.fecha_nacimiento ? p.fecha_nacimiento.split("-").reverse().join("/") : "—"}</td>
-                          <td>
-                          <button
-                            type="button"
-                            className="lis-btn lis-btn-secondary lis-btn-sm"
-                            aria-label={`Elegir a ${p.nombres} ${p.apellido_paterno}`}
-                            style={{ fontSize: "11px", padding: "2px 8px" }}
+                      <thead><tr><th scope="col">Paciente</th><th scope="col">CI</th><th scope="col">Sexo</th><th scope="col">Nacimiento</th></tr></thead>
+                      <tbody>{cargandoPacientes ? (
+                        <tr><td colSpan={4}><CargaLaboratorio compacta mensaje="Cargando pacientes…" /></td></tr>
+                      ) : pacientesExistentes.length === 0 ? (
+                        <tr><td colSpan={4} className="lis-text-muted">
+                          {busqueda ? "No se encontraron pacientes" : "No hay pacientes disponibles"}
+                        </td></tr>
+                      ) : (
+                        pacientesRecientes.map((p) => (
+                          <tr
+                            key={p.id}
+                            onClick={() => seleccionarPaciente(p)}
+                            onKeyDown={(evento) => {
+                              if (evento.key === "Enter" || evento.key === " ") {
+                                evento.preventDefault();
+                                seleccionarPaciente(p);
+                              }
+                            }}
+                            tabIndex={0}
+                            aria-label={`Seleccionar a ${p.nombres} ${p.apellido_paterno}`}
+                            className="lis-paciente-list-item"
                           >
-                            Elegir
-                          </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}</tbody></table>
-                  </div>
+                            <td>
+                              <strong>
+                                {p.apellido_paterno} {p.apellido_materno || ""}, {p.nombres}
+                              </strong>
+                            </td>
+                            <td>{p.sin_ci ? "Sin CI" : `${p.ci}${p.ci_complemento ? `-${p.ci_complemento}` : ""}`}</td>
+                            <td>{p.sexo}</td>
+                            <td>{p.fecha_nacimiento ? p.fecha_nacimiento.split("-").reverse().join("/") : "—"}</td>
+                          </tr>
+                        ))
+                      )}</tbody>
+                    </table>
+                  </div>}
                 </div>
               ) : (
                 /* 1C: Formulario compacto de paciente nuevo integrado */
@@ -865,18 +801,7 @@ export const NuevaOrdenPage: React.FC = () => {
             </div>
           </section>
 
-          {/* SECCIÓN 2: DATOS DE LA ORDEN */}
-          <section className="lis-cabecera-card lis-cabecera-orden" aria-label="Sección 2: Datos de la orden">
-            <div className="lis-zone-header">
-              <h2 className="lis-zone-title">
-                <span className="lis-zone-badge">2</span>
-                Datos de la Orden
-              </h2>
-              <span className={`lis-chip ${estudiosSeleccionados.size > 0 ? "lis-chip-primary" : ""}`}>
-                {estudiosSeleccionados.size} estudios seleccionados
-              </span>
-            </div>
-
+          <section className="lis-cabecera-card lis-cabecera-orden" aria-label="Datos del médico y la pieza">
             <div className="lis-zone-content">
               <div className="lis-form-row" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div className="lis-form-group">
@@ -909,35 +834,15 @@ export const NuevaOrdenPage: React.FC = () => {
                   />
                 </div>
               </div>
-
-              {/* Resumen clínico superior */}
-              <div className="lis-resumen-box" style={{ marginTop: "4px", padding: "8px 12px" }}>
-                <div className="lis-resumen-row">
-                  <span className="lis-resumen-label">Paciente:</span>
-                  <span className="lis-resumen-val">{nombreCompleto}</span>
-                </div>
-                <div className="lis-resumen-row">
-                  <span className="lis-resumen-label">Documento:</span>
-                  <span className="lis-resumen-val">{ciMostrado}</span>
-                </div>
-              </div>
-
-              {/* Indicador de confirmación al pie */}
-              <div style={{ marginTop: "auto", paddingTop: "8px", fontSize: "12px", color: "var(--text-muted)", textAlign: "center" }}>
-                <span>Seleccione los estudios abajo y confirme la orden al final de la pantalla</span>
-              </div>
             </div>
           </section>
         </div>
+        </section>
 
-        {/* SECCIÓN 3: SELECCIÓN COMPLETA DE ESTUDIOS (ABAJO) */}
-        <section className="lis-zone-card lis-nueva-orden-estudios" aria-label="Sección 3: Estudios">
+        <section className="lis-zone-card lis-nueva-orden-estudios" aria-label="Asignar estudios">
           <div className="lis-zone-header">
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <h2 className="lis-zone-title">
-                <span className="lis-zone-badge">3</span>
-                Selección de Estudios del Laboratorio
-              </h2>
+              <h2 className="lis-zone-title">Asignar estudios</h2>
               <span className="lis-chip lis-chip-primary">
                 {estudiosSeleccionados.size} seleccionados
               </span>
@@ -952,250 +857,125 @@ export const NuevaOrdenPage: React.FC = () => {
                   setPerfilActivo("");
                 }}
                 className="lis-btn lis-btn-text lis-btn-sm"
-                style={{ fontSize: "12px", color: "var(--danger)" }}
+                aria-label="Limpiar selección"
+                title="Limpiar selección"
               >
+                <Icono nombre="restaurar" size={14} />
                 Limpiar selección
               </button>
             )}
           </div>
 
           <div className="lis-zone-content">
-            <div className="lis-perfiles-selector">
-              {perfilesCatalogo.length > 0 && <section className="lis-perfiles-selector-group">
-                <h3>Perfiles del laboratorio</h3>
-                <div className="lis-perfiles-bar">
-                  {perfilesCatalogo.map((perf) => (
-                    <button
-                      key={perf.codigo}
-                      type="button"
-                      onClick={() => handleSeleccionarPerfil(perf.codigo)}
-                      className={`lis-perfil-btn ${perfilActivo === perf.codigo ? "active" : ""}`}
-                      title={resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}
-                      aria-pressed={perfilActivo === perf.codigo}
-                    >
-                      <span>{perf.nombre}</span>
-                      <small>{perf.estudios.map((item) => item.codigo).join(" · ")}</small>
-                    </button>
-                  ))}
-                </div>
-              </section>}
-              {perfilesRapidos.length > 0 && <section className="lis-perfiles-selector-group">
-                <h3>Perfiles rápidos guardados</h3>
-                <ul className="lis-quick-profile-selection-list">
-                  {perfilesRapidos.map((perf) => {
-                    const codigo = `RAPIDO-${perf.id}`;
-                    const seleccionado = perfilActivo === codigo;
-                    return <li key={codigo}>
-                      <button
-                        type="button"
-                        onClick={() => handleSeleccionarPerfil(codigo)}
-                        className={`lis-quick-profile-select-btn ${seleccionado ? "active" : ""}`}
-                        title={resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}
-                        aria-pressed={seleccionado}
-                      >
-                        <span className="lis-quick-profile-select-info">
-                          <strong>{perf.nombre}</strong>
-                          <small>{perf.estudios.length} {perf.estudios.length === 1 ? "estudio" : "estudios"} · {resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}</small>
-                        </span>
-                        {seleccionado && <span className="lis-quick-profile-select-check" aria-label="Seleccionado">✓</span>}
-                      </button>
-                    </li>;
-                  })}
-                </ul>
-              </section>}
-            </div>
-
-            {/* Estudios con ampliación al pasar el cursor o enfocar por teclado. */}
-            {cargandoCatalogo ? (
-              <CargaLaboratorio mensaje="Cargando catálogo…" />
-            ) : (
-              <div className="lis-estudios-switches-grid">
-                {estudiosParaSeleccion.map((est) => {
-                  const seleccionado = estudiosSeleccionados.has(est.codigo);
-                  return (
-                    <React.Fragment key={est.codigo}>
-                      <button
-                        type="button"
-                        className={`lis-estudio-switch-item ${seleccionado ? "selected" : ""}`}
-                        onClick={() => handleToggleEstudio(est.codigo)}
-                        role="checkbox"
-                        aria-checked={seleccionado}
-                      >
-                        <span className="lis-switch-header">
-                          <span className="lis-switch-code">{est.codigo}</span>
-                          <span className="lis-switch-check" aria-hidden="true">{seleccionado ? "✓" : ""}</span>
-                        </span>
-                        <span className="lis-switch-name">{est.nombre}</span>
-                      </button>
-
-                      {/* Inmunoserología desplegada en línea */}
-                      {est.codigo === "INMUNOSEROLOGIA" && seleccionado && est.grupos && (
-                        <div className="lis-inmunosero-dropdown">
-                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--sero-accent)" }}>
-                            Grupos de Inmunoserología:
-                          </span>
-                          <SeleccionSubestudios grupos={est.grupos} seleccionados={gruposInmunosero} onToggle={handleToggleGrupoInmunosero} />
-                        </div>
-                      )}
-                    </React.Fragment>
-                  );
+            {(perfilesCatalogo.length > 0 || perfilesRapidos.length > 0) && <section className="lis-order-subsection lis-order-profiles">
+              <div className="lis-order-subsection-header"><h3>Perfiles rápidos</h3></div>
+              <div className="lis-quick-profile-grid">
+                {perfilesCatalogo.map((perf) => (
+                  <button
+                    key={perf.codigo}
+                    type="button"
+                    onClick={() => handleSeleccionarPerfil(perf.codigo)}
+                    className={`lis-quick-profile-card is-default-profile ${perfilActivo === perf.codigo ? "active" : ""}`}
+                    title={resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}
+                    aria-pressed={perfilActivo === perf.codigo}
+                  >
+                    <span className="lis-quick-profile-card-heading"><strong>{nombrePerfilVisible(perf.nombre)}</strong></span>
+                    <span className="lis-quick-profile-ticker">
+                      <span>{resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}</span>
+                    </span>
+                  </button>
+                ))}
+                {perfilesRapidos.map((perf) => {
+                  const codigo = `RAPIDO-${perf.id}`;
+                  const seleccionado = perfilActivo === codigo;
+                  return <button
+                    key={codigo}
+                    type="button"
+                    onClick={() => handleSeleccionarPerfil(codigo)}
+                    className={`lis-quick-profile-card is-custom-profile ${seleccionado ? "active" : ""}`}
+                    title={resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}
+                    aria-pressed={seleccionado}
+                  >
+                    <span className="lis-quick-profile-card-heading">
+                      <strong>{nombrePerfilVisible(perf.nombre)}</strong>
+                      <small className="lis-profile-owner-tag">Tuyo</small>
+                    </span>
+                    <span className="lis-quick-profile-ticker">
+                      <span>{perf.estudios.length} {perf.estudios.length === 1 ? "estudio" : "estudios"} · {resumenEstudiosPerfil(perf.estudios, estudiosCatalogo)}</span>
+                    </span>
+                  </button>;
                 })}
               </div>
-            )}
+            </section>}
+
+            <section className="lis-order-subsection lis-order-studies">
+              <div className="lis-order-subsection-header"><h3>Estudios</h3></div>
+              {cargandoCatalogo ? (
+                <CargaLaboratorio mensaje="Cargando catálogo…" />
+              ) : (
+                <div className="lis-estudios-switches-grid">
+                  {estudiosParaSeleccion.map((est) => {
+                    const seleccionado = estudiosSeleccionados.has(est.codigo);
+                    return (
+                      <React.Fragment key={est.codigo}>
+                        <button
+                          type="button"
+                          className={`lis-estudio-switch-item ${seleccionado ? "selected" : ""}`}
+                          data-study-code={est.codigo}
+                          onClick={() => handleToggleEstudio(est.codigo)}
+                          role="checkbox"
+                          aria-checked={seleccionado}
+                          aria-label={est.nombre}
+                        >
+                          <span className="lis-study-card-heading">
+                            <span className="lis-study-bullet" aria-hidden="true" />
+                            <span className="lis-switch-name">{est.nombre}</span>
+                            <span className="lis-switch-check" aria-hidden="true">{seleccionado ? "✓" : ""}</span>
+                          </span>
+                          <span className="lis-study-ticker-container" aria-hidden="true">
+                            <span className="lis-study-ticker-text">{textoTickerEstudio(est)}</span>
+                          </span>
+                        </button>
+
+                        {est.codigo === "INMUNOSEROLOGIA" && seleccionado && est.grupos && (
+                          <div className="lis-inmunosero-dropdown">
+                            <div className="lis-inmunosero-toolbar">
+                              <span>Grupos de Inmunoserología</span>
+                              {gruposInmunosero.size > 0 && <button
+                                type="button"
+                                className="lis-btn lis-btn-text lis-btn-sm"
+                                onClick={handleLimpiarGruposInmunosero}
+                                aria-label="Limpiar subestudios de Inmunoserología"
+                                title="Quitar los subestudios seleccionados"
+                              >
+                                <Icono nombre="restaurar" size={14} />
+                                Limpiar
+                              </button>}
+                            </div>
+                            <SeleccionSubestudios grupos={est.grupos} seleccionados={gruposInmunosero} onToggle={handleToggleGrupoInmunosero} />
+                          </div>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
             {/* Barra de acción inferior */}
             <div className="lis-estudios-footer-bar">
-              <span className="lis-text-muted" style={{ fontSize: "13px" }}>
-                {estudiosSeleccionados.size === 0
-                  ? "Seleccione al menos un estudio clínico o perfil para habilitar la orden."
-                  : `${estudiosSeleccionados.size} estudios seleccionados.`}
-              </span>
               <button
                 type="submit"
                 className="lis-btn lis-btn-primary"
                 style={{ height: "42px", padding: "0 28px", fontSize: "15px", fontWeight: 700 }}
                 disabled={!puedeContinuar}
               >
-                Continuar a confirmación →
+                CONFIRMAR E INICIAR
               </button>
             </div>
           </div>
         </section>
       </form>
-
-      {/* SECCIÓN 4: PANEL DE ÓRDENES RECIENTES DEL SISTEMA (PASO 7) */}
-      <section className="lis-zone-card" style={{ marginTop: "1.5rem" }} aria-label="Órdenes Recientes del Sistema">
-        <div className="lis-zone-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <h2 className="lis-zone-title" style={{ margin: 0, fontSize: "1.05rem" }}>
-              <span className="lis-zone-badge">4</span>
-              Órdenes Recientes (Publicadas y Pendientes)
-            </h2>
-            <span className="lis-chip">
-              {ordenesRecientes.length} registradas
-            </span>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <input
-              type="search"
-              placeholder="Buscar paciente, CI o #orden..."
-              value={filtroRecientesTexto}
-              onChange={(e) => setFiltroRecientesTexto(e.target.value)}
-              style={{ padding: "4px 8px", fontSize: "12.5px", width: "200px" }}
-            />
-            <select
-              value={filtroRecientesEstado}
-              onChange={(e) => setFiltroRecientesEstado(e.target.value)}
-              style={{ padding: "4px 8px", fontSize: "12.5px" }}
-            >
-              <option value="TODAS">Todos los estados</option>
-              <option value="PUBLICADA">Publicadas (Informes)</option>
-              <option value="PENDIENTE">Pendientes de captura</option>
-            </select>
-            <button
-              type="button"
-              className="lis-btn lis-btn-secondary lis-btn-sm"
-              onClick={handleReiniciarFormulario}
-              title="Reiniciar campos de la orden actual sin perder sesión"
-            >
-              + Nueva orden
-            </button>
-          </div>
-        </div>
-
-        <div className="lis-zone-content" style={{ padding: "10px" }}>
-          {cargandoRecientes ? (
-            <div style={{ padding: "16px", textAlign: "center", color: "var(--text-muted)" }}>
-              Cargando órdenes recientes…
-            </div>
-          ) : ordenesFiltradas.length === 0 ? (
-            <div style={{ padding: "16px", textAlign: "center", color: "var(--text-muted)", fontSize: "13px" }}>
-              No se encontraron órdenes recientes con los filtros aplicados.
-            </div>
-          ) : (
-            <div className="lis-table-responsive" style={{ maxHeight: "280px", overflowY: "auto" }}>
-              <table className="lis-table lis-table-dense">
-                <thead>
-                  <tr>
-                    <th>Orden</th>
-                    <th>Paciente</th>
-                    <th>Estudios</th>
-                    <th>Estado</th>
-                    <th>Fecha</th>
-                    <th className="lis-text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ordenesFiltradas.map((ord) => {
-                    const esPublicada = ord.estado_trabajo === "PUBLICADA";
-                    return (
-                      <tr key={ord.id}>
-                        <td>
-                          <strong>#{ord.numero_orden_paciente || ord.id}</strong>
-                        </td>
-                        <td>
-                          <span style={{ fontWeight: 600 }}>
-                            {ord.paciente.apellido_paterno} {ord.paciente.apellido_materno || ""},{" "}
-                            {ord.paciente.nombres}
-                          </span>
-                          <span style={{ fontSize: "11px", color: "var(--text-muted)", display: "block" }}>
-                            {ord.paciente.ci ? `CI: ${ord.paciente.ci}` : "Sin CI"}
-                          </span>
-                        </td>
-                        <td>
-                          <span style={{ fontSize: "12px" }}>
-                            {ord.estudios_detalle?.map((e) => e.nombre).join(", ") ||
-                              ord.estudios?.join(", ")}
-                          </span>
-                        </td>
-                        <td>
-                          <span
-                            className={`lis-status-badge ${
-                              esPublicada
-                                ? "lis-status-publicada"
-                                : ord.estado_trabajo === "COMPLETO"
-                                ? "lis-status-completo"
-                                : "lis-status-incompleto"
-                            }`}
-                            style={{ fontSize: "11px" }}
-                          >
-                            {ord.estado_trabajo}
-                          </span>
-                        </td>
-                        <td style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                          {ord.fecha_solicitud}
-                        </td>
-                        <td className="lis-text-right">
-                          {esPublicada ? (
-                            <Link
-                              to={`/ordenes/${ord.id}`}
-                              className="lis-btn lis-btn-outline lis-btn-sm"
-                              style={{ fontSize: "11.5px", padding: "2px 8px" }}
-                              title="Ver informe completo e imprimir"
-                            >
-                              Ver informe / Imprimir
-                            </Link>
-                          ) : (
-                            <Link
-                              to={`/ordenes/${ord.id}/captura`}
-                              className="lis-btn lis-btn-primary lis-btn-sm"
-                              style={{ fontSize: "11.5px", padding: "2px 8px" }}
-                              title="Ir a captura de resultados"
-                            >
-                              Capturar resultados →
-                            </Link>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </section>
 
       {/* VENTANA MODAL DE CONFIRMACIÓN (§6.4) */}
       {modalAbierto && (
@@ -1225,7 +1005,7 @@ export const NuevaOrdenPage: React.FC = () => {
                     </p>
                     <div className="lis-chips-container" style={{ marginTop: "6px" }}>
                       {bloqueoDuplicado.estudios.map((c) => (
-                        <span key={c} className="lis-chip">
+                        <span key={c} className="lis-chip lis-study-color-chip" data-study-code={c}>
                           {c}
                         </span>
                       ))}
@@ -1282,7 +1062,7 @@ export const NuevaOrdenPage: React.FC = () => {
                 <span className="lis-confirm-label">Estudios:</span>
                 <div className="lis-chips-container">
                   {Array.from(estudiosSeleccionados).map((cod) => (
-                    <span key={cod} className="lis-chip lis-chip-primary">
+                    <span key={cod} className="lis-chip lis-chip-primary lis-study-color-chip" data-study-code={cod}>
                       {cod}
                     </span>
                   ))}

@@ -1,0 +1,45 @@
+# Tercera instancia: nunca usar como aplicación ni como base de pruebas.
+services:
+  db_recovery:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_DB: lis_recovery
+      POSTGRES_USER: lis_recovery_admin
+      POSTGRES_PASSWORD: ${RECOVERY_POSTGRES_PASSWORD:?Falta clave exclusiva de recuperación}
+    volumes:
+      - pgdata_recovery:/var/lib/postgresql/data
+    networks: [recovery_only]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U lis_recovery_admin -d lis_recovery']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  restore_recovery:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.recovery
+    image: localhost/lis-recovery-tools:local
+    environment:
+      RECOVERY_ENV: recovery
+      # Los valores por defecto sólo permiten inspeccionar/detener el proyecto;
+      # el preflight interno rechaza ejecutar una restauración con ellos.
+      RECOVERY_CONFIRM: ${RECOVERY_CONFIRM:-UNSET}
+      RECOVERY_ARCHIVE: ${RECOVERY_ARCHIVE:-UNSET}
+      PGHOST: db_recovery
+      PGPORT: '5432'
+      PGDATABASE: lis_recovery
+      PGUSER: lis_recovery_admin
+      PGPASSWORD: ${RECOVERY_POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups:ro
+    networks: [recovery_only]
+    depends_on:
+      db_recovery:
+        condition: service_healthy
+
+networks:
+  recovery_only:
+    internal: true
+volumes:
+  pgdata_recovery:

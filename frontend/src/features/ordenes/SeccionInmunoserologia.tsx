@@ -34,27 +34,33 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
   const columnas = seccion.columnas || { unidad: false, referencia: false };
   const columnasExtra = Number(columnas.unidad) + Number(columnas.referencia);
   const mostrarMuestraMetodo = seccion.grupo === "PARASITOLOGIA";
+  const esWidal = seccion.grupo === "WIDAL";
   const mostrarColumnaReactivo = seccion.parametros.some(requiereColumnaReactivo);
   const nombreSeccion = mostrarMuestraMetodo ? "SEROLOGIA" : seccion.grupo?.replace(/_/g, " ");
-  const anchoResultadoReactivo = `${100 - 19 - 25 - 24 - (columnas.unidad ? 8 : 0) - (columnas.referencia ? 14 : 0)}%`;
+  const anchoPrueba = mostrarMuestraMetodo ? "23%" : mostrarColumnaReactivo ? "18%"
+    : columnasExtra === 2 ? "23%" : columnasExtra === 1 ? "26%" : "30%";
+  const anchoCaptura = mostrarMuestraMetodo ? "30%" : mostrarColumnaReactivo ? "42%"
+    : columnasExtra === 2 ? "39%" : columnasExtra === 1 ? "40%" : "45%";
+  const anchoUnidad = mostrarColumnaReactivo ? "8%" : columnasExtra === 2 ? "10%" : "14%";
+  const anchoReferencia = mostrarColumnaReactivo ? "14%" : columnasExtra === 2 ? "15%" : "14%";
+  const anchoResultado = mostrarMuestraMetodo ? "16%" : mostrarColumnaReactivo ? "18%"
+    : columnasExtra === 2 ? "13%" : columnasExtra === 1 ? "20%" : "25%";
   return <section className="lis-serologia-section">
     <h4 className="lis-sheet-section-title">{nombreSeccion}</h4>
-    <div className="lis-sheet-scroll"><table className="lis-captura-tabla lis-serologia-table"
+    <div className="lis-sheet-scroll"><table className={`lis-captura-tabla lis-serologia-table${esWidal ? " is-widal" : ""}`}
       style={{ minWidth: mostrarColumnaReactivo ? "640px" : undefined }}
       aria-label={nombreSeccion || "Inmunoserología"}>
       <colgroup>
-        <col style={{ width: mostrarMuestraMetodo ? "23%" : mostrarColumnaReactivo ? "19%" : columnasExtra === 2 ? "23%" : columnasExtra === 1 ? "26%" : "30%" }} />
+        <col style={{ width: anchoPrueba }} />
         {mostrarMuestraMetodo && <col style={{ width: "12%" }} />}
         {mostrarMuestraMetodo && <col style={{ width: "19%" }} />}
-        {mostrarColumnaReactivo && <col style={{ width: "25%" }} />}
-        <col style={{ width: mostrarMuestraMetodo ? "30%" : mostrarColumnaReactivo ? "24%" : columnasExtra === 2 ? "39%" : columnasExtra === 1 ? "40%" : "45%" }} />
-        {columnas.unidad && <col style={{ width: mostrarColumnaReactivo ? "8%" : columnasExtra === 2 ? "10%" : "14%" }} />}
-        {columnas.referencia && <col style={{ width: mostrarColumnaReactivo ? "14%" : columnasExtra === 2 ? "15%" : "14%" }} />}
-        <col style={{ width: mostrarMuestraMetodo ? "16%" : mostrarColumnaReactivo ? anchoResultadoReactivo : columnasExtra === 2 ? "13%" : columnasExtra === 1 ? "20%" : "25%" }} />
+        <col style={{ width: anchoCaptura }} />
+        {columnas.unidad && <col style={{ width: anchoUnidad }} />}
+        {columnas.referencia && <col style={{ width: anchoReferencia }} />}
+        <col style={{ width: anchoResultado }} />
       </colgroup>
       <thead><tr><th scope="col">Prueba</th>
         {mostrarMuestraMetodo && <><th scope="col">Muestra</th><th scope="col">Método</th></>}
-        {mostrarColumnaReactivo && <th scope="col">Reactivo</th>}
         <th scope="col" className="lis-serologia-captura lis-sheet-entry-heading">Captura</th>
         {columnas.unidad && <th scope="col">Unidad</th>}{columnas.referencia && <th scope="col">V. Ref.</th>}
         <th scope="col" className="lis-serologia-resultado">Resultado</th>
@@ -66,6 +72,7 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
         const opciones = parametro.codigo === "VDRL_DILUCION" ? ["Negativo", "Positivo"] : parametro.opciones;
         const entrada = entradaActual(parametro, valor);
         const permiteReactivo = requiereColumnaReactivo(parametro);
+        const esCapturaSemicuantitativa = ["PCR_DILUCION", "FR_DILUCION", "ASTO_DILUCION"].includes(parametro.codigo);
         const actualizar = (cambios: Partial<EntradaSerologia>) => {
           const nueva = { ...entrada, ...cambios };
           if (nueva.reactividad !== "Positivo") nueva.dilucion = "";
@@ -90,14 +97,11 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
         const unidad = config ? (reactivo?.unidad || entrada.unidad) : parametro.unidad;
         const referencia = coincide && presentacion.referencia ? presentacion.referencia
           : reactivo ? `${reactivo.nombre} <${reactivo.sensibilidad} ${reactivo.unidad}` : "";
-        const nombreVisible = parametro.codigo === "SANGRE_OCULTA_HECES_INMUNO"
-          ? "SANGRE OCULTA EN HECES"
-          : parametro.nombre;
-        return <tr key={parametro.codigo}>
-          <td className="lis-sheet-parameter"><strong>{nombreVisible}</strong>{parametro.obligatorio && <span className="lis-serologia-required" aria-label="Obligatorio"> *</span>}</td>
-          {mostrarMuestraMetodo && <><td>{parametro.muestra || ""}</td><td>{parametro.metodo || ""}</td></>}
-          {mostrarColumnaReactivo && <td className="lis-serologia-reactivo-cell">
-            {permiteReactivo && config && (entrada.reactivo === "PERSONALIZADO" ? <div className="lis-serologia-inline-control">
+        const esEstadoResultado = config && /^(esperando datos|actualizando…?|no calculable|error)$/i.test(resultado);
+        const renderizarReactivo = () => {
+          if (!permiteReactivo || !config) return null;
+          return <label>
+            Reactivo{entrada.reactivo === "PERSONALIZADO" ? <div className="lis-serologia-inline-control">
               <EntradaResultadoNumerico className="lis-captura-input" value={entrada.sensibilidad}
                 separadorDecimal={separadorDecimal} onValueChange={(sensibilidad) => actualizar({ sensibilidad })}
                 aria-label={`${nombreVisible}: sensibilidad propia`} disabled={soloLectura} onKeyDown={onKeyDown} />
@@ -105,7 +109,7 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
               {(config.unidades?.length || 0) > 1 && <select className="lis-captura-input" value={entrada.unidad}
                 onChange={(event) => actualizar({ unidad: event.target.value })}
                 aria-label={`${nombreVisible}: unidad propia`} disabled={soloLectura} onKeyDown={onKeyDown}>
-                <option value="">--</option>{config.unidades?.map((unidad) => <option key={unidad}>{unidad}</option>)}
+                <option value="">---</option>{config.unidades?.map((unidad) => <option key={unidad}>{unidad}</option>)}
               </select>}
               <button type="button" className="lis-sheet-icon-btn" title="Volver al reactivo estándar"
                 aria-label={`${nombreVisible}: volver al reactivo estándar`} disabled={soloLectura}
@@ -121,44 +125,58 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
               aria-label={`${nombreVisible}: reactivo`} disabled={soloLectura} onKeyDown={onKeyDown}>
               {config.reactivos?.map((r) => <option key={r.nombre} value={r.nombre}>{r.nombre} · {r.sensibilidad} {r.unidad}</option>)}
               {config.personalizable && <option value="PERSONALIZADO">Valor propio</option>}
-            </select>)}
-          </td>}
-          <td className="lis-sheet-entry">{config ? <div className="lis-serologia-controls">
+            </select>}
+          </label>;
+        };
+        const renderizarDilucion = () => propia ? <label>
+          Dilución<div className="lis-serologia-inline-control">
+            <input className="lis-captura-input" value={entrada.dilucion} maxLength={40} placeholder="1/n"
+              onChange={(event) => actualizar({ dilucion: event.target.value })}
+              aria-label={`${parametro.nombre}: otra dilución`} disabled={soloLectura} onKeyDown={onKeyDown} />
+            <button type="button" className="lis-sheet-icon-btn" title="Seleccionar dilución estándar"
+              aria-label={`${parametro.nombre}: seleccionar dilución estándar`} disabled={soloLectura}
+              onClick={() => {
+                setOtraDilucion((prev) => ({ ...prev, [parametro.codigo]: false }));
+                actualizar({ dilucion: "" });
+              }}>
+              <Icono nombre="ajustes" size={15} />
+            </button>
+          </div>
+        </label> : <label>Dilución<select className="lis-captura-input" value={entrada.dilucion}
+          onChange={(event) => {
+            const otra = event.target.value === "OTRA";
+            setOtraDilucion((prev) => ({ ...prev, [parametro.codigo]: otra }));
+            actualizar({ dilucion: otra ? "" : event.target.value });
+          }}
+          aria-label={`${parametro.nombre}: dilución`} disabled={soloLectura} onKeyDown={onKeyDown}>
+          <option value="">{config?.sin_dilucion ? "Sin dilución" : "---"}</option>
+          {config?.diluciones.map((dilucion) => <option key={dilucion}>{dilucion}</option>)}<option value="OTRA">Otro</option>
+        </select></label>;
+        const nombreVisible = parametro.codigo === "SANGRE_OCULTA_HECES_INMUNO"
+          ? "SANGRE OCULTA EN HECES"
+          : parametro.nombre;
+        return <tr key={parametro.codigo}>
+          <td className="lis-sheet-parameter"><strong>{nombreVisible}</strong>{parametro.obligatorio && <span className="lis-serologia-required" aria-label="Obligatorio"> *</span>}</td>
+          {mostrarMuestraMetodo && <><td>{parametro.muestra || ""}</td><td>{parametro.metodo || ""}</td></>}
+          <td className="lis-sheet-entry">{config ? esCapturaSemicuantitativa ? <div className="lis-serologia-controls is-semiquant">
+            <select id={`input-${parametro.codigo}`} className="lis-captura-input lis-serologia-reactividad-select" value={entrada.reactividad}
+              onChange={(event) => actualizar({ reactividad: event.target.value as EntradaSerologia["reactividad"] })}
+              disabled={soloLectura} onKeyDown={onKeyDown} aria-label={`${parametro.nombre}: reactividad`}>
+              <option value="">---</option><option>Negativo</option><option>Positivo</option>
+            </select>
+            {entrada.reactividad === "Positivo" && <div className="lis-serologia-positive-capture">
+              {renderizarReactivo()}{renderizarDilucion()}
+            </div>}
+          </div> : <div className="lis-serologia-controls is-titer">
             <label>Reactividad<select id={`input-${parametro.codigo}`} className="lis-captura-input" value={entrada.reactividad}
               onChange={(event) => actualizar({ reactividad: event.target.value as EntradaSerologia["reactividad"] })}
               disabled={soloLectura} onKeyDown={onKeyDown} aria-label={`${parametro.nombre}: reactividad`}>
-              <option value="">--</option><option>Negativo</option><option>Positivo</option>
+              <option value="">---</option><option>Negativo</option><option>Positivo</option>
             </select></label>
-            {entrada.reactividad === "Positivo" && <>
-              {propia ? <div className="lis-serologia-control">
-                <span>Dilución</span>
-                <div className="lis-serologia-inline-control">
-                  <input className="lis-captura-input" value={entrada.dilucion} maxLength={40} placeholder="1/n"
-                    onChange={(event) => actualizar({ dilucion: event.target.value })}
-                    aria-label={`${parametro.nombre}: otra dilución`} disabled={soloLectura} onKeyDown={onKeyDown} />
-                  <button type="button" className="lis-sheet-icon-btn" title="Seleccionar dilución estándar"
-                    aria-label={`${parametro.nombre}: seleccionar dilución estándar`} disabled={soloLectura}
-                    onClick={() => {
-                      setOtraDilucion((prev) => ({ ...prev, [parametro.codigo]: false }));
-                      actualizar({ dilucion: "" });
-                    }}>
-                    <Icono nombre="ajustes" size={15} />
-                  </button>
-                </div>
-              </div> : <label>Dilución<select className="lis-captura-input" value={entrada.dilucion}
-                onChange={(event) => {
-                  const otra = event.target.value === "OTRA";
-                  setOtraDilucion((prev) => ({ ...prev, [parametro.codigo]: otra }));
-                  actualizar({ dilucion: otra ? "" : event.target.value });
-                }}
-                aria-label={`${parametro.nombre}: dilución`} disabled={soloLectura} onKeyDown={onKeyDown}>
-                <option value="">{config.sin_dilucion ? "Sin dilución" : "Seleccione…"}</option>
-                {config.diluciones.map((dilucion) => <option key={dilucion}>{dilucion}</option>)}<option value="OTRA">Otro</option>
-              </select></label>}
-            </>}
+            {entrada.reactividad === "Positivo" && renderizarDilucion()}
           </div> : esSeleccion ? <select id={`input-${parametro.codigo}`} className="lis-captura-input"
             aria-label={parametro.nombre} value={valor} onChange={(event) => onChange(parametro.codigo, event.target.value)} disabled={soloLectura} onKeyDown={onKeyDown}>
-            <option value="">--</option>{opciones?.map((opcion) => <option key={opcion}>{opcion}</option>)}
+            <option value="">---</option>{opciones?.map((opcion) => <option key={opcion}>{opcion}</option>)}
           </select> : parametro.tipo_campo === "NUMERICO" ? <EntradaResultadoNumerico id={`input-${parametro.codigo}`} className="lis-captura-input"
             value={valor} separadorDecimal={separadorDecimal} onValueChange={(numero) => onChange(parametro.codigo, numero)} aria-label={parametro.nombre}
             disabled={soloLectura} onKeyDown={onKeyDown} /> : <input id={`input-${parametro.codigo}`} className="lis-captura-input"
@@ -166,7 +184,8 @@ export function SeccionInmunoserologia({ seccion, valores, soloLectura, separado
             onChange={(event) => onChange(parametro.codigo, event.target.value)} disabled={soloLectura} onKeyDown={onKeyDown} />}</td>
           {columnas.unidad && <td>{unidad && unidad !== "dilución" ? unidad : ""}</td>}
           {columnas.referencia && <td>{referencia}</td>}
-          <td className="lis-serologia-resultado lis-sheet-output"><output title={coincide ? presentacion.motivo || undefined : undefined}>
+            <td className="lis-serologia-resultado lis-sheet-output"><output className={esEstadoResultado ? "is-status" : undefined}
+              title={coincide ? presentacion.motivo || undefined : undefined}>
             {config && coincide && presentacion.resultado && /^\d+(?:\.\d+)?$/.test(presentacion.resultado)
               ? formatearResultadoClinico(presentacion.resultado, separadorDecimal) : resultado}
           </output></td>

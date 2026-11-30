@@ -23,7 +23,7 @@ function duracion(minutos: string | null) {
 
 export const EstadisticasPage: React.FC = () => {
   const { usuario } = useAuth();
-  const esAdmin = usuario?.rol === "ADMIN";
+  const esSupervisor = usuario?.rol === "ADMIN" || usuario?.rol === "JEFE_BIOQUIMICO";
   const [filtros, setFiltros] = useState(rangoPeriodo(30));
   const [aplicados, setAplicados] = useState(filtros);
   const [periodo, setPeriodo] = useState("30");
@@ -54,7 +54,7 @@ export const EstadisticasPage: React.FC = () => {
 
   return <div className="lis-stats-page">
     <div className="lis-page-header">
-      <div><h2>Estadísticas de desempeño</h2><p className="lis-page-sub">{esAdmin ? "Actividad del laboratorio y sus responsables." : "Actividad de las órdenes bajo tu responsabilidad."}</p></div>
+      <div><h2>Estadísticas de desempeño</h2><p className="lis-page-sub">{esSupervisor ? "Actividad del laboratorio y sus responsables." : "Actividad de las órdenes bajo tu responsabilidad."}</p></div>
       <button type="button" className="lis-btn lis-btn-secondary" disabled={cargando} onClick={() => setRecarga((valor) => valor + 1)}><Icono nombre="restaurar" size={16} /> Actualizar</button>
     </div>
 
@@ -66,7 +66,7 @@ export const EstadisticasPage: React.FC = () => {
       }}><option value="7">Últimos 7 días</option><option value="30">Últimos 30 días</option><option value="90">Últimos 90 días</option><option value="personalizado">Personalizado</option></select></label>
       <label>Desde<input type="date" value={filtros.desde} required onChange={(evento) => { setPeriodo("personalizado"); setFiltros((prev) => ({ ...prev, desde: evento.target.value })); }} /></label>
       <label>Hasta<input type="date" value={filtros.hasta} min={filtros.desde} required onChange={(evento) => { setPeriodo("personalizado"); setFiltros((prev) => ({ ...prev, hasta: evento.target.value })); }} /></label>
-      {esAdmin && <label>Responsable<select value={filtros.id_autor} onChange={(evento) => setFiltros((prev) => ({ ...prev, id_autor: evento.target.value }))}>
+      {esSupervisor && <label>Responsable<select value={filtros.id_autor} onChange={(evento) => setFiltros((prev) => ({ ...prev, id_autor: evento.target.value }))}>
         <option value="">Todos los profesionales</option>
         {profesionales.map((profesional) => <option key={profesional.id} value={profesional.id}>LIC. {profesional.nombre}{!profesional.activo ? " (inactivo)" : ""}</option>)}
       </select></label>}

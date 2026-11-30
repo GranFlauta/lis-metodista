@@ -26,7 +26,9 @@ class TestFormulas(unittest.TestCase):
     def test_hemograma_estimados(self):
         r = calc_estudio("HEMOGRAMA", {"hematocrito": 45})
         self.assertEqual(r["globulos_rojos"], D("4815000"))
-        self.assertEqual(r["hemoglobina"], D("14.4"))
+        self.assertEqual(r["hemoglobina"], D("14.40"))
+        caso_reportado = calc_estudio("HEMOGRAMA", {"hematocrito": 39, "globulos_blancos": 5000})
+        self.assertEqual(caso_reportado["hemoglobina"], D("12.48"))
 
     def test_vacio_no_es_cero(self):
         # El Excel mostraba 0 con hematocrito vacío. Aquí debe ser NO calculable.
@@ -123,7 +125,7 @@ class TestCatalogo(unittest.TestCase):
         valores_esperados = {
             "H_PYLORI_SUERO": ("HELICOBACTER PYLORI", ["Negativo", "Positivo"], "Suero"),
             "H_PYLORI_HECES_INMUNO": ("HELICOBACTER PYLORI", ["No reactivo", "Reactivo"], "Heces"),
-            "SANGRE_OCULTA_HECES_INMUNO": ("Sangre oculta en heces", ["No reactivo", "Reactivo"], "Heces"),
+            "SANGRE_OCULTA_HECES_INMUNO": ("SANGRE OCULTA EN HECES", ["No reactivo", "Reactivo"], "Heces"),
         }
         for parametro in inmuno_parasito:
             with self.subTest(codigo=parametro.codigo):
@@ -183,8 +185,8 @@ class TestCatalogo(unittest.TestCase):
             ["COLESTEROL", "TRIGLICERIDOS", "HDL", "LDL", "VLDL"],
         )
 
-    def test_son_13_estudios(self):
-        self.assertEqual(len(ESTUDIOS), 13)
+    def test_son_14_estudios(self):
+        self.assertEqual(len(ESTUDIOS), 14)
 
     def test_codigos_unicos_por_estudio(self):
         for est in ESTUDIOS:
@@ -214,7 +216,7 @@ class TestCatalogo(unittest.TestCase):
     def test_perfiles_cubren_los_9_estudios(self):
         usados = {c for perfil in PERFILES for c, _ in perfil.estudios}
         self.assertEqual(usados, set(ESTUDIOS_POR_CODIGO) - {
-            "PERFIL_CARDIACO", "PERFIL_PANCREATICO", "PARASITOLOGIA", "CURVA_TOLERANCIA",
+            "PERFIL_CARDIACO", "PERFIL_PANCREATICO", "PARASITOLOGIA", "SEROLOGIA", "CURVA_TOLERANCIA",
         })
 
     def test_grupos_de_perfil_existen(self):
@@ -241,6 +243,7 @@ class TestCatalogo(unittest.TestCase):
     def test_ego_quimica_opciones_enriquecidas(self):
         from app.catalog.definitions import EGO
         from app.services.evaluacion_service import _es_seleccion_simple, normalizar_y_validar_valor_entrada
+        from app.core.errors import ValidacionError
         from app.models.catalog import Parametro
 
         params_quimicos = {p.codigo: p for p in EGO.parametros if p.grupo == "QUIMICO"}
@@ -255,10 +258,11 @@ class TestCatalogo(unittest.TestCase):
         dummy_params = [{"tipo_campo": "SELECCION", "unidad": None, "referencia": None} for _ in range(8)]
         self.assertTrue(_es_seleccion_simple("EGO", dummy_params))
 
-        # Texto editable libre para EGO químico debe normalizar correctamente
+        # D3-04: aunque la interfaz muestre las opciones semicuantitativas, un
+        # campo SELECCION no acepta texto fuera del catálogo.
         p_dummy = Parametro(codigo="PROTEINAS", tipo_campo="SELECCION", opciones=params_quimicos["PROTEINAS"].opciones)
-        _, txt = normalizar_y_validar_valor_entrada(p_dummy, "+ 30 mg/dL (moderado)")
-        self.assertEqual(txt, "+ 30 mg/dL (moderado)")
+        with self.assertRaises(ValidacionError):
+            normalizar_y_validar_valor_entrada(p_dummy, "+ 30 mg/dL (moderado)")
 
 
 if __name__ == "__main__":

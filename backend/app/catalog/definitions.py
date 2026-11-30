@@ -1,5 +1,5 @@
 """
-Catálogo clínico: 13 estudios + 2 perfiles, con ampliaciones del laboratorio.
+Catálogo clínico: 14 estudios + 2 perfiles, con ampliaciones del laboratorio.
 
 Fuente única de verdad del catálogo. De aquí se genera el seed SQL
 (`scripts/generar_seed_sql.py`) y se validan las fórmulas en los tests.
@@ -8,8 +8,8 @@ Convenciones
   * Las fórmulas usan el código del parámetro en minúsculas.
   * Los porcentajes se capturan en 0-100 (NO como fracción 0.57 como hacía el
     Excel). El absoluto es `pct / 100 * globulos_blancos`.
-  * Un parámetro con `confirmar=True` puede traer valor por defecto, pero NO se
-    puede publicar hasta que el bioquímico lo confirme explícitamente.
+  * Un parámetro con `confirmar=True` puede traer valor por defecto, pero no se
+    proyecta como resultado hasta que el bioquímico lo confirme explícitamente.
   * `validar=True` en un rango: el Excel tiene valores contradictorios entre
     hojas; se eligió el de las plantillas de perfil y requiere validación del
     bioquímico responsable antes de producción.
@@ -113,7 +113,7 @@ HEMOGRAMA = Estudio(
               formula="107000 * hematocrito",
               rangos=(entre(5_400_000, 6_300_000, "5,4 - 6,3 x 10^6", "M"),
                       entre(4_900_000, 5_700_000, "4,9 - 5,7 x 10^6", "F"))),
-        Param("HEMOGLOBINA", "Hemoglobina (estimada)", CALCULADO, "g/dL", decimales=1,
+        Param("HEMOGLOBINA", "Hemoglobina (estimada)", CALCULADO, "g/dL", decimales=2,
               formula="0.32 * hematocrito",
               rangos=(entre(16, 18, "16 - 18 g/dl", "M"), entre(14, 16, "14 - 16 g/dl", "F"))),
         Param("VES", "V.E.S.", NUMERICO, "mm/hra", decimales=0,
@@ -299,6 +299,12 @@ EGO = Estudio(
         Param("BACTERIAS", "Bacterias", TEXTO, grupo="MICROSCOPICO", defecto="Escasa cantidad", confirmar=True),
         Param("OTROS", "Otros", TEXTO, grupo="MICROSCOPICO", obligatorio=False),
     ),
+    captura={
+        # OTROS se conserva en el catálogo histórico, pero las capturas nuevas
+        # lo registran en la observación del estudio con este prefijo.
+        "parametros_observacion": ["OTROS"],
+        "observacion_prefijo": "OTRO:",
+    },
 )
 
 # --------------------------------------------------------------- INMUNOSEROLOGÍA
@@ -426,6 +432,22 @@ PARASITOLOGIA = Estudio(
     },
 )
 
+SEROLOGIA = Estudio(
+    "SEROLOGIA", "Serología", "Toxicología",
+    parametros=(
+        Param("TOX_AMP", "ANFETAMINAS (AMP)", SELECCION, grupo="PERFIL_TOXICOLOGICO",
+              opciones=NEG_POS, metodo="Inmunocromatografico", muestra="Orina"),
+        Param("TOX_BZD", "BENZODIACEPINAS (BZD)", SELECCION, grupo="PERFIL_TOXICOLOGICO",
+              opciones=NEG_POS, metodo="Inmunocromatografico", muestra="Orina"),
+        Param("TOX_COC", "COCAINA (COC)", SELECCION, grupo="PERFIL_TOXICOLOGICO",
+              opciones=NEG_POS, metodo="Inmunocromatografico", muestra="Orina"),
+        Param("TOX_M_AMP", "METANFETAMINA (M-AMP)", SELECCION, grupo="PERFIL_TOXICOLOGICO",
+              opciones=NEG_POS, metodo="Inmunocromatografico", muestra="Orina"),
+        Param("TOX_THC", "MARIHUANA (THC)", SELECCION, grupo="PERFIL_TOXICOLOGICO",
+              opciones=NEG_POS, metodo="Inmunocromatografico", muestra="Orina"),
+    ),
+)
+
 CURVA_FILAS = tuple({
     "id": codigo, "etiqueta": etiqueta,
     "hora": f"CURVA_{codigo}_HORA", "glucosa": f"CURVA_{codigo}_GLUCOSA", "fecha": f"CURVA_{codigo}_FECHA",
@@ -443,7 +465,7 @@ CURVA_TOLERANCIA = Estudio(
 
 ESTUDIOS = (HEMOGRAMA, COAGULOGRAMA, QUIMICA, ELECTROLITOS, LIPIDICO,
             HEPATOGRAMA, PROTEINOGRAMA, EGO, INMUNOSEROLOGIA, CARDIACO, PANCREATICO,
-            PARASITOLOGIA, CURVA_TOLERANCIA)
+            PARASITOLOGIA, SEROLOGIA, CURVA_TOLERANCIA)
 
 # ------------------------------------------------------------------- PERFILES
 PERFILES = (

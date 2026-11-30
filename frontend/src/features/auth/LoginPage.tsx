@@ -70,7 +70,7 @@ export const LoginPage: React.FC = () => {
       <div className="lis-login-background" aria-hidden="true"><MarcaLaboratorio apariencia="tema" /></div>
       <div className="lis-login-card">
         <div className="lis-brand-header">
-          <h1>BIENVENIDO AL LABORATORIO CLINICO</h1>
+          <h1>BIENVENIDA</h1>
           <img className="lis-hospital-login-logo" src="/branding/logo-metodista.svg" alt="Hospital Metodista" />
         </div>
 
@@ -88,7 +88,7 @@ export const LoginPage: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="lis-form" noValidate aria-busy={enviando}>
           <div className="lis-form-group">
-            <label htmlFor="input-usuario"><Icono nombre="usuario" size={14} /> Usuario</label>
+            <label htmlFor="input-usuario"><Icono nombre="usuario" size={14} /> USUARIO</label>
             <input
               id="input-usuario"
               type="text"
@@ -102,7 +102,7 @@ export const LoginPage: React.FC = () => {
           </div>
 
           <div className="lis-form-group">
-            <label htmlFor="input-password"><Icono nombre="candado" size={14} /> Contraseña</label>
+            <label htmlFor="input-password"><Icono nombre="candado" size={14} /> CONTRASEÑA</label>
             <div className="lis-password-field">
               <input
                 id="input-password"
@@ -133,9 +133,9 @@ export const LoginPage: React.FC = () => {
             className="lis-btn lis-btn-primary lis-btn-block"
             disabled={enviando}
           >
-            {enviando ? "Verificando acceso…" : "Iniciar sesión"}<Icono nombre="flecha" size={16} />
+            {enviando ? "Verificando acceso…" : "INICIAR SESIÓN"}<Icono nombre="flecha" size={16} />
           </button>
-        </form>
+        </form> 
 
         {enviando && <CargaLaboratorio compacta mensaje="Verificando acceso…" />}
 

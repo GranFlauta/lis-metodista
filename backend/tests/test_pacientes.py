@@ -545,6 +545,31 @@ class TestPacientesAPI(IntegrationTestCase):
         items = r_list.json()["items"]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["pendientes"], 2)  # INCOMPLETO + COMPLETO propios
+        # FICHA cuenta las cuatro órdenes existentes, incluida PUBLICADA y la
+        # ajena; el agregado no cambia la visibilidad de sus contenidos.
+        self.assertEqual(items[0]["total_ordenes"], 4)
+        self.assertNotIn("ordenes", items[0])
+        for headers in (self.bio_headers, bio2_headers, self.admin_headers):
+            with self.subTest(rol=headers is self.admin_headers):
+                detalle = self.client.get(f"/api/pacientes/{paciente.id_paciente}", headers=headers)
+                self.assertEqual(detalle.status_code, 200)
+                self.assertEqual(detalle.json()["total_ordenes"], 4)
+                listado = self.client.get(f"/api/pacientes?q={paciente.ci}&limit=1", headers=headers)
+                self.assertEqual(listado.json()["items"][0]["total_ordenes"], 4)
+        ajena = self.client.get(f"/api/ordenes/{r4.json()['orden']['id']}", headers=self.bio_headers)
+        self.assertEqual(ajena.status_code, 404)
+        editado = self.client.patch(f"/api/pacientes/{paciente.id_paciente}", json={"telefono": "70000000"}, headers=self.bio_headers)
+        self.assertEqual(editado.status_code, 200)
+        self.assertEqual(editado.json()["total_ordenes"], 4)
+
+    def test_total_ordenes_sin_ordenes_es_cero(self) -> None:
+        paciente = self.crear_paciente_test(ci="3330099", nombres="Sin Ordenes Ficticio")
+        for headers in (self.bio_headers, self.admin_headers):
+            detalle = self.client.get(f"/api/pacientes/{paciente.id_paciente}", headers=headers)
+            self.assertEqual(detalle.status_code, 200)
+            self.assertEqual(detalle.json()["total_ordenes"], 0)
+            listado = self.client.get(f"/api/pacientes?q={paciente.ci}", headers=headers)
+            self.assertEqual(listado.json()["items"][0]["total_ordenes"], 0)
 
     def test_b1_04_admin_pendientes_de_todos_y_audita_una_vez(self) -> None:
         """4. ADMIN: pendientes de todos y un solo ADMIN_VE_PRIVADO; sin pendientes no audita."""

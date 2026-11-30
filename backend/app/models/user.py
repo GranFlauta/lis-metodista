@@ -30,6 +30,7 @@ class Usuario(Base):
     bloqueado_hasta = Column(DateTime(timezone=True))
     ultimo_login = Column(DateTime(timezone=True))
     activo = Column(Boolean, nullable=False, default=True)
+    escritura_habilitada = Column(Boolean, nullable=False, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     rol = relationship("Rol")

@@ -1,32 +1,40 @@
 """
-Endpoints para Informes Oficiales, Historial de Auditoría, Versiones y Papelera Lógica (Fase 4).
+Endpoints para Informes vigentes, correcciones versionadas, auditoría y Papelera/Reciclaje (Fase 4).
 docs/DECISIONES.md §3, §4, §8:
-- GET /api/informes (búsqueda y consulta de informes oficiales)
-- GET /api/informes/papelera (consulta de papelera y reciclaje)
+- GET /api/informes (búsqueda por q de informes vigentes)
+- GET /api/informes/papelera (búsqueda por q de Papelera y Reciclaje)
 - GET /api/informes/{folio} (visualización de informe oficial inmutable)
 - GET /api/informes/{folio}/historial (traza de auditoría append-only)
 - GET /api/informes/{folio}/versiones (historial de versiones V1..V3)
 - POST /api/informes/{folio}/papelera (mover a papelera con justificativo auditado)
-- POST /api/informes/{folio}/restaurar (restaurar a RECICLAJE con justificativo)
-- POST /api/informes/{folio}/versiones (emitir nueva versión V2/V3)
+- POST /api/informes/{folio}/reciclaje (movimiento permanente por versión)
+- POST /api/informes/{folio}/ediciones (abrir corrección V2/V3)
+- POST /api/informes/{folio}/ediciones/{id}/publicar (desplazar la base y publicar atómicamente)
 """
 from __future__ import annotations
+from app.api.deps import require_clinical
 
 from datetime import datetime
 from typing import Any, Optional
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_auth
 from app.core.clock import ahora
 from app.core.database import get_db
-from app.core.errors import NoEncontradoError, ProhibidoError
+from app.core.errors import ConflictoError, NoEncontradoError, ProhibidoError, ValidacionError
 from app.models.report import Informe, InformeEvento
 from app.models.user import Usuario
 from app.reports.pdf import generar_informe_pdf, generar_paginas_informe
 from app.reports.presentation import estudios_para_informe
-from app.schemas.resultado import VistaPreviaResponse
+from app.schemas.resultado import (
+    CalcularRequest,
+    CapturaOrdenResponse,
+    ResultadosUpdateRequest,
+    VistaPreviaResponse,
+)
 from app.schemas.informe import (
+    EdicionInformeResponse,
     InformeDetalleResponse,
     InformeEventoResponse,
     InformeItemResponse,
@@ -35,16 +43,21 @@ from app.schemas.informe import (
     PapeleraItemResponse,
 )
 from app.services.informes_service import (
-    crear_nueva_version_informe,
+    calcular_captura_edicion,
+    cancelar_edicion_informe,
+    crear_edicion_informe,
+    guardar_captura_edicion,
     listar_informes,
     listar_papelera,
     mover_informe_a_papelera,
     obtener_eventos_folio,
     obtener_informe_por_folio,
+    obtener_captura_edicion,
+    publicar_edicion_informe,
     restaurar_informe_de_papelera,
 )
 
-router = APIRouter(prefix="/api/informes", tags=["Informes"])
+router = APIRouter(prefix="/api/informes", tags=["Informes"], dependencies=[Depends(require_clinical)])
 
 
 def _documento_informe(informe: Informe) -> dict[str, Any]:
@@ -59,7 +72,7 @@ def _documento_informe(informe: Informe) -> dict[str, Any]:
     edad = f"{paciente['edad_anios']} años" if paciente.get("edad_anios") is not None else (f"{paciente['edad_meses']} meses" if paciente.get("edad_meses") else "")
     firmado_nombre = " ".join(filter(None, [firmante.get("nombres"), firmante.get("apellido_paterno"), firmante.get("apellido_materno")]))
     return {
-        "aprobado": True,
+        "aprobado": informe.estado == "VIGENTE",
         "folio": informe.folio,
         "numero_orden": orden.get("numero_orden_paciente"),
         "numero_version": informe.numero_version,
@@ -156,7 +169,6 @@ def serializar_item_informe(inf: Informe) -> dict[str, Any]:
 @router.get("", response_model=list[InformeItemResponse])
 def listar_informes_endpoint(
     q: Optional[str] = Query(None, description="Buscar por folio, CI o nombre de paciente"),
-    estado: str = Query("VIGENTE", description="VIGENTE, RECICLAJE, DESPLAZADO, PAPELERA"),
     fecha_desde: Optional[datetime] = None,
     fecha_hasta: Optional[datetime] = None,
     limit: int = Query(50, ge=1, le=200),
@@ -168,7 +180,6 @@ def listar_informes_endpoint(
     informes = listar_informes(
         db,
         q=q,
-        estado=estado,
         fecha_desde=fecha_desde,
         fecha_hasta=fecha_hasta,
         limit=limit,
@@ -312,23 +323,176 @@ def mover_a_papelera_endpoint(
     return serializar_item_informe(informe)
 
 
-@router.post("/{folio}/restaurar", response_model=InformeItemResponse)
-def restaurar_de_papelera_endpoint(
+@router.post("/{folio}/restaurar", response_model=InformeItemResponse, deprecated=True)
+@router.post("/{folio}/reciclaje", response_model=InformeItemResponse)
+def mover_a_reciclaje_endpoint(
     folio: str,
     body: JustificativoRequest,
+    version: Optional[int] = Query(None, ge=1, le=3),
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_auth),
 ) -> dict[str, Any]:
-    """
-    Restaura un informe de la papelera a estado RECICLAJE (D-74).
-    Solo el firmante original puede hacerlo, con justificativo obligatorio.
-    """
+    """Mueve permanentemente un informe de Papelera a Reciclaje."""
     informe = restaurar_informe_de_papelera(
         db,
         folio=folio,
         current_user=current_user,
         justificativo=body.justificativo,
+        numero_version=version,
     )
+    return serializar_item_informe(informe)
+
+
+@router.post("/{folio}/ediciones", response_model=EdicionInformeResponse, status_code=status.HTTP_201_CREATED)
+def crear_edicion_informe_endpoint(
+    folio: str,
+    body: NuevaVersionRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    """Abre un borrador de corrección basado en la versión vigente."""
+    edicion, captura = crear_edicion_informe(
+        db,
+        folio=folio,
+        current_user=current_user,
+        justificativo=body.justificativo,
+    )
+    return {
+        "id_edicion": edicion.id_edicion,
+        "folio": folio,
+        "id_informe_base": edicion.id_informe_base,
+        "id_orden": edicion.informe_base.id_orden,
+        "numero_version_base": edicion.informe_base.numero_version,
+        "numero_version_siguiente": edicion.informe_base.numero_version + 1,
+        "justificativo": edicion.justificativo,
+        "captura": captura,
+    }
+
+
+@router.get(
+    "/{folio}/ediciones/{id_edicion}/captura",
+    response_model=CapturaOrdenResponse,
+)
+def obtener_captura_edicion_endpoint(
+    folio: str,
+    id_edicion: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    return obtener_captura_edicion(db, folio, id_edicion, current_user)
+
+
+@router.post(
+    "/{folio}/ediciones/{id_edicion}/calcular",
+    response_model=CapturaOrdenResponse,
+)
+def calcular_captura_edicion_endpoint(
+    folio: str,
+    id_edicion: int,
+    body: CalcularRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    captura = calcular_captura_edicion(
+        db,
+        folio,
+        id_edicion,
+        current_user,
+        valores=body.valores,
+        rangos_override=body.rangos_override,
+        unidades_override=body.unidades_override,
+    )
+    return captura
+
+
+@router.post(
+    "/{folio}/ediciones/{id_edicion}/vista-previa",
+    response_model=VistaPreviaResponse,
+    summary="Vista previa de una corrección sin publicar",
+)
+def vista_previa_edicion_informe_endpoint(
+    folio: str,
+    id_edicion: int,
+    body: CalcularRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    captura = calcular_captura_edicion(
+        db,
+        folio,
+        id_edicion,
+        current_user,
+        valores=body.valores,
+        rangos_override=body.rangos_override,
+        unidades_override=body.unidades_override,
+    )
+    informe_base = obtener_informe_por_folio(db, folio)
+    documento = _documento_informe(informe_base)
+    documento.update({
+        "aprobado": False,
+        "numero_version": informe_base.numero_version + 1,
+        "publicado_en": None,
+        "snapshot_sha256": None,
+        "estudios": estudios_para_informe(captura["estudios"]),
+    })
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    paginas = generar_paginas_informe(documento)
+    return paginas
+
+
+@router.put(
+    "/{folio}/ediciones/{id_edicion}/resultados",
+    response_model=CapturaOrdenResponse,
+)
+def guardar_captura_edicion_endpoint(
+    folio: str,
+    id_edicion: int,
+    body: ResultadosUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    if body.observaciones_estudios is not None or body.observaciones_orden is not None or body.etiquetas_estudios is not None:
+        raise ValidacionError("La edición de un informe solo admite correcciones de resultados y referencias.")
+    captura = guardar_captura_edicion(
+        db,
+        folio,
+        id_edicion,
+        current_user,
+        valores=body.valores,
+        rangos_override=body.rangos_override,
+        unidades_override=body.unidades_override,
+    )
+    return captura
+
+
+@router.delete(
+    "/{folio}/ediciones/{id_edicion}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def cancelar_edicion_informe_endpoint(
+    folio: str,
+    id_edicion: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> Response:
+    cancelar_edicion_informe(db, folio, id_edicion, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{folio}/ediciones/{id_edicion}/publicar",
+    response_model=InformeItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def publicar_edicion_informe_endpoint(
+    folio: str,
+    id_edicion: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_auth),
+) -> dict[str, Any]:
+    informe = publicar_edicion_informe(db, folio, id_edicion, current_user)
     return serializar_item_informe(informe)
 
 
@@ -339,14 +503,6 @@ def crear_nueva_version_endpoint(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_auth),
 ) -> dict[str, Any]:
-    """
-    Crea una nueva versión oficial V2 o V3 (D-70).
-    Solo el firmante original puede hacerlo, con justificativo obligatorio.
-    """
-    nuevo_informe = crear_nueva_version_informe(
-        db,
-        folio=folio,
-        current_user=current_user,
-        justificativo=body.justificativo,
+    raise ConflictoError(
+        "La publicación directa de versiones está deshabilitada. Abra una edición, corrija los resultados y publíquela."
     )
-    return serializar_item_informe(nuevo_informe)

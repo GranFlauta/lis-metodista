@@ -6,6 +6,7 @@ PROMPT_FASE_2.md §8.1:
 Accesible a cualquier usuario autenticado (ADMIN o BIOQUIMICO).
 """
 from __future__ import annotations
+from app.api.deps import require_clinical
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +19,7 @@ from app.models.catalog import Estudio, EstudioVersion, Parametro, Perfil, Perfi
 from app.models.user import Usuario
 from app.schemas.catalogo import EstudioCatalogo, GrupoEstudio, ParametroResumen, PerfilCatalogo, PerfilEstudioItem, PerfilRapidoRequest, PerfilRapidoResponse
 
-router = APIRouter(prefix="/api/catalogo", tags=["Catálogo"])
+router = APIRouter(prefix="/api/catalogo", tags=["Catálogo"], dependencies=[Depends(require_clinical)])
 
 
 @router.get("/estudios", response_model=list[EstudioCatalogo])

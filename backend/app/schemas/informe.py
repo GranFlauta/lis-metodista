@@ -4,6 +4,7 @@ Esquemas Pydantic para Publicación, Versiones, Papelera e Informes Oficiales (F
 from datetime import datetime
 from typing import Any, Optional
 from pydantic import BaseModel, Field
+from app.schemas.resultado import CapturaOrdenResponse
 
 
 class PublicarOrdenRequest(BaseModel):
@@ -27,6 +28,17 @@ class NuevaVersionRequest(BaseModel):
         min_length=5,
         description="Motivo clínico o administrativo para crear la nueva versión V2/V3.",
     )
+
+
+class EdicionInformeResponse(BaseModel):
+    id_edicion: int
+    folio: str
+    id_informe_base: int
+    id_orden: int
+    numero_version_base: int
+    numero_version_siguiente: int
+    justificativo: str
+    captura: CapturaOrdenResponse
 
 
 class InformeEventoResponse(BaseModel):

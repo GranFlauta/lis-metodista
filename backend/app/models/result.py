@@ -23,7 +23,11 @@ class ResultadoBorrador(Base):
 
     id_resultado = Column(BigInteger, primary_key=True, index=True)
     id_orden_estudio = Column(BigInteger, ForeignKey("orden_estudios.id_orden_estudio", ondelete="CASCADE"), nullable=False, index=True)
-    id_edicion = Column(BigInteger, nullable=True)  # NULL = borrador de la orden
+    id_edicion = Column(
+        BigInteger,
+        ForeignKey("ediciones_informe.id_edicion", ondelete="CASCADE"),
+        nullable=True,
+    )
     id_parametro = Column(BigInteger, ForeignKey("parametros.id_parametro"), nullable=False, index=True)
     valor_numerico = Column(Numeric(20, 6), nullable=True)
     valor_texto = Column(Text, nullable=True)

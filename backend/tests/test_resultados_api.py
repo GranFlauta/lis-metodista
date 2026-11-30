@@ -88,6 +88,64 @@ class TestResultadosAPI(IntegrationTestCase):
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["orden"]["id"]
 
+    def test_contrato_comun_cubre_los_catorce_estudios(self) -> None:
+        """Captura, cálculo y guardado exponen la misma forma OpenAPI completa."""
+        from app.catalog.definitions import ESTUDIOS, INMUNOSEROLOGIA
+        from app.schemas.resultado import CapturaOrdenResponse
+
+        codigos = [estudio.codigo for estudio in ESTUDIOS]
+        grupos_inmuno = list(dict.fromkeys(
+            parametro.grupo for parametro in INMUNOSEROLOGIA.parametros if parametro.grupo
+        ))
+        id_orden = self.crear_orden_test(codigos, grupos_inmuno=grupos_inmuno)
+        ruta = f"/api/ordenes/{id_orden}"
+        respuestas = (
+            self.client.get(f"{ruta}/captura", headers=self.bio_headers),
+            self.client.post(f"{ruta}/calcular", headers=self.bio_headers, json={"valores": {}}),
+            self.client.put(f"{ruta}/resultados", headers=self.bio_headers, json={"valores": {}}),
+        )
+        self.assertIn("auth", respuestas[0].headers["server-timing"])
+        self.assertIn("calculo", respuestas[1].headers["server-timing"])
+        self.assertIn("guardado", respuestas[2].headers["server-timing"])
+        self.assertTrue(all("total" in respuesta.headers["server-timing"] for respuesta in respuestas))
+        cuerpos = []
+        for respuesta in respuestas:
+            self.assertEqual(respuesta.status_code, 200, respuesta.text)
+            cuerpo = respuesta.json()
+            CapturaOrdenResponse.model_validate(cuerpo)
+            cuerpos.append(cuerpo)
+
+        def forma(valor):
+            if isinstance(valor, dict):
+                return {clave: forma(contenido) for clave, contenido in valor.items()}
+            if isinstance(valor, list):
+                return [forma(valor[0])] if valor else []
+            return type(valor).__name__
+
+        self.assertEqual(forma(cuerpos[0]), forma(cuerpos[1]))
+        self.assertEqual(forma(cuerpos[1]), forma(cuerpos[2]))
+        self.assertEqual({estudio["codigo"] for estudio in cuerpos[0]["estudios"]}, set(codigos))
+
+        parametros = {
+            parametro["codigo"]: parametro
+            for estudio in cuerpos[0]["estudios"]
+            for seccion in estudio["secciones"]
+            for parametro in seccion["parametros"]
+        }
+        self.assertEqual(parametros["HEMATIES"]["tipo_campo"], "RECUENTO_MICROSCOPICO")
+        self.assertIsNotNone(parametros["PCR_DILUCION"]["captura_serologia"])
+        self.assertIsNotNone(parametros["COPROPARASITOLOGICO_SERIADO"]["captura_muestras"])
+        self.assertTrue(parametros["T_PROTROMBINA"]["unidad_editable"])
+        curva = next(e for e in cuerpos[0]["estudios"] if e["codigo"] == "CURVA_TOLERANCIA")
+        self.assertIsNotNone(curva["curva_tolerancia"])
+
+        for parametro in parametros.values():
+            self.assertTrue(parametro["valor"] is None or isinstance(parametro["valor"], str))
+            referencia = parametro["referencia"]
+            if referencia:
+                self.assertTrue(referencia["inferior"] is None or isinstance(referencia["inferior"], str))
+                self.assertTrue(referencia["superior"] is None or isinstance(referencia["superior"], str))
+
     def test_curva_tolerancia_acepta_parciales_persiste_y_conserva_intervalos(self) -> None:
         id_orden = self.crear_orden_test(["CURVA_TOLERANCIA"])
         parcial = self.client.put(
@@ -144,7 +202,10 @@ class TestResultadosAPI(IntegrationTestCase):
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         estudios = {e["codigo"]: e for e in respuesta.json()["estudios"]}
         micro = next(s for s in estudios["EGO"]["secciones"] if s["grupo"] == "MICROSCOPICO")
-        self.assertEqual([p["codigo"] for p in micro["parametros"]][-4:], ["CRISTALES", "CILINDROS", "BACTERIAS", "OTROS"])
+        self.assertEqual(
+            [p["codigo"] for p in micro["parametros"]][-4:],
+            ["CELULAS_EPITELIALES", "CRISTALES", "CILINDROS", "BACTERIAS"],
+        )
         inmuno = estudios["INMUNOSEROLOGIA"]
         parametros = {p["codigo"]: p for s in inmuno["secciones"] for p in s["parametros"]}
         self.assertTrue(all(p["bandera"] is None for p in parametros.values()))
@@ -159,30 +220,54 @@ class TestResultadosAPI(IntegrationTestCase):
         invalido = self.client.put(f"/api/ordenes/{id_orden}/resultados", headers=self.bio_headers, json={"valores": {"VDRL_DILUCION": "1/8"}})
         self.assertEqual(invalido.status_code, 400)
 
-    def test_serologia_incompleta_no_se_publica_y_se_congela_al_completar(self) -> None:
+    def test_orden_multiestudio_publica_resultados_y_omite_serologia_incompleta(self) -> None:
         from tests.test_serologia import entrada
         from app.models.report import Informe
 
-        id_orden = self.crear_orden_test(["INMUNOSEROLOGIA"], grupos_inmuno=["FACTOR_REUMATOIDEO", "PCR_SEMICUANT", "ASTO", "WIDAL", "VDRL"])
-        valores = {"PCR_DILUCION": entrada(reactivo="TECO"), "FR_DILUCION": entrada(dilucion=""),
-                   "ASTO_DILUCION": entrada("Negativo"), "VDRL_DILUCION": "Negativo"}
-        valores.update({c: entrada(dilucion="1/320") for c in ("WIDAL_TIFOIDEA_H", "WIDAL_TIFOIDEA_O", "WIDAL_PARATIFI_A", "WIDAL_PARATIFI_B")})
+        id_orden = self.crear_orden_test(
+            ["HEMOGRAMA", "INMUNOSEROLOGIA"],
+            grupos_inmuno=["FACTOR_REUMATOIDEO", "ASTO", "VDRL"],
+        )
+        valores = {"FR_DILUCION": entrada(dilucion=""), "ASTO_DILUCION": entrada("Negativo"),
+                   "VDRL_DILUCION": "Negativo", "HEMATOCRITO": "39"}
         respuesta = self.client.put(f"/api/ordenes/{id_orden}/resultados", headers=self.bio_headers, json={"valores": valores, "observaciones_orden": "Revisión ficticia de serología."})
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         self.assertIn("FR_DILUCION", respuesta.json()["completitud"]["pendientes"])
-        self.assertEqual(self.client.post(f"/api/ordenes/{id_orden}/publicar", headers=self.bio_headers).status_code, 400)
-        completa = self.client.put(f"/api/ordenes/{id_orden}/resultados", headers=self.bio_headers, json={"valores": {"FR_DILUCION": entrada(dilucion="1/4", reactivo="PERSONALIZADO", sensibilidad="10.25", unidad="UI/mL")}})
-        self.assertTrue(completa.json()["completitud"]["completo"], completa.text)
+        self.assertFalse(respuesta.json()["completitud"]["completo"])
+        self.assertTrue(respuesta.json()["publicacion"]["publicable"])
+        self.assertCountEqual(respuesta.json()["publicacion"]["estudios_incluidos"], ["HEMOGRAMA", "INMUNOSEROLOGIA"])
         publicada = self.client.post(f"/api/ordenes/{id_orden}/publicar", headers=self.bio_headers)
         self.assertEqual(publicada.status_code, 201, publicada.text)
         folio = publicada.json()["folio"]
         self.db.expire_all()
         informe = self.db.query(Informe).filter_by(folio=folio).one()
         parametros = {p["codigo"]: p for e in informe.snapshot_json["estudios"] for s in e["secciones"] for p in s["parametros"]}
-        self.assertEqual(parametros["FR_DILUCION"]["serologia"]["resultado"], "41")
+        self.assertNotIn("FR_DILUCION", parametros)
+        self.assertEqual(parametros["HEMATOCRITO"]["valor_informe"], "39")
+        self.assertEqual(parametros["ASTO_DILUCION"]["valor_informe"], "Negativo")
         pdf = self.client.get(f"/api/informes/{folio}/pdf", headers=self.bio_headers)
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.content.startswith(b"%PDF-"))
+
+    def test_serologia_completa_se_congela_con_su_resultado(self) -> None:
+        from tests.test_serologia import entrada
+        from app.models.report import Informe
+
+        id_orden = self.crear_orden_test(["INMUNOSEROLOGIA"], grupos_inmuno=["FACTOR_REUMATOIDEO"])
+        completa = self.client.put(
+            f"/api/ordenes/{id_orden}/resultados",
+            headers=self.bio_headers,
+            json={"valores": {"FR_DILUCION": entrada(
+                dilucion="1/4", reactivo="PERSONALIZADO", sensibilidad="10.25", unidad="UI/mL",
+            )}},
+        )
+        self.assertTrue(completa.json()["completitud"]["completo"], completa.text)
+        publicada = self.client.post(f"/api/ordenes/{id_orden}/publicar", headers=self.bio_headers)
+        self.assertEqual(publicada.status_code, 201, publicada.text)
+        self.db.expire_all()
+        informe = self.db.query(Informe).filter_by(folio=publicada.json()["folio"]).one()
+        parametros = {p["codigo"]: p for e in informe.snapshot_json["estudios"] for s in e["secciones"] for p in s["parametros"]}
+        self.assertEqual(parametros["FR_DILUCION"]["serologia"]["resultado"], "41")
 
     def test_decimales_en_hemograma_y_hepatograma_se_persisten_sin_cambiar_escala(self) -> None:
         id_orden = self.crear_orden_test(["HEMOGRAMA", "HEPATOGRAMA", "PERFIL_LIPIDICO"])
@@ -209,6 +294,9 @@ class TestResultadosAPI(IntegrationTestCase):
         self.assertTrue(respuesta.json()["paginas"][0]["imagen"].startswith("data:image/png;base64,"))
         self.assertNotIn("application/pdf", respuesta.headers["content-type"])
         self.assertIn("no-store", respuesta.headers["cache-control"])
+        self.assertIn("evaluacion", respuesta.headers["server-timing"])
+        self.assertIn("render", respuesta.headers["server-timing"])
+        self.assertIn("total", respuesta.headers["server-timing"])
         self.assertEqual(self.client.post(ruta, headers=self.bio_ajeno_headers, json={"valores": {}}).status_code, 404)
         self.assertEqual(self.client.post(ruta, json={"valores": {}}).status_code, 401)
         self.assertEqual(self.client.post(ruta, headers=self.admin_headers, json={"valores": {"GLICEMIA": "10"}}).status_code, 403)
@@ -610,7 +698,7 @@ class TestResultadosAPI(IntegrationTestCase):
         params = {p["codigo"]: p["valor"] for s in r_get.json()["estudios"][0]["secciones"] for p in s["parametros"]}
         self.assertEqual(params["HEMATOCRITO"], "45")
         self.assertEqual(params["GLOBULOS_BLANCOS"], "8000")
-        self.assertEqual(params["HEMOGLOBINA"], "14.4")
+        self.assertEqual(params["HEMOGLOBINA"], "14.40")
 
     # -------------------------------------------------------------------------
     # Test 25: Configuración del laboratorio

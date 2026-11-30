@@ -26,6 +26,9 @@ type EstadoPestana = "" | "INCOMPLETO" | "COMPLETO" | "PUBLICADA";
 export const OrdenesPage: React.FC = () => {
   const { usuario } = useAuth();
   const esAdmin = usuario?.rol === "ADMIN";
+  const esSupervisor = esAdmin || usuario?.rol === "JEFE_BIOQUIMICO";
+  const esSoloLectura = (orden: OrdenListItem) => esAdmin ||
+    (usuario?.rol === "JEFE_BIOQUIMICO" && orden.autor.id !== usuario.id);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -149,8 +152,8 @@ export const OrdenesPage: React.FC = () => {
       <div className="lis-page-header" style={{ marginBottom: "1rem" }}>
         <div>
           <p className="lis-page-sub" style={{ margin: 0, fontSize: "13.5px" }}>
-            {esAdmin
-              ? "Supervisión de órdenes clínicas (Acceso auditado ADMIN_VE_PRIVADO)."
+            {esSupervisor
+              ? "Trabajo propio y supervisión auditada de las órdenes del laboratorio."
               : "Control de órdenes analíticas, estado de avance y captura de resultados clínicos."}
           </p>
         </div>
@@ -329,20 +332,20 @@ export const OrdenesPage: React.FC = () => {
                 <th style={{ width: "130px" }}>Estado</th>
                 <th style={{ width: "135px" }}>Hora de inicio</th>
                 <th style={{ width: "135px" }}>Creado</th>
-                {esAdmin && <th style={{ width: "130px" }}>Autor</th>}
+                {esSupervisor && <th style={{ width: "130px" }}>Autor</th>}
                 <th style={{ width: "230px", textAlign: "center" }}>Acciones</th>
               </tr>
             </thead>
             <tbody>
               {cargando ? (
                 <tr>
-                  <td colSpan={esAdmin ? 7 : 6} className="lis-table-loading">
+                  <td colSpan={esSupervisor ? 7 : 6} className="lis-table-loading">
                     <CargaLaboratorio mensaje="Consultando órdenes clínicas…" />
                   </td>
                 </tr>
               ) : ordenes.length === 0 ? (
                 <tr>
-                  <td colSpan={esAdmin ? 7 : 6} className="lis-table-empty">
+                  <td colSpan={esSupervisor ? 7 : 6} className="lis-table-empty">
                     <p style={{ fontWeight: 600, fontSize: "1rem" }}>No se encontraron órdenes registradas.</p>
                     <p className="lis-text-muted" style={{ marginTop: "0.25rem" }}>
                       {!esAdmin && "Utilice el botón '+ Nueva orden' para registrar solicitudes."}
@@ -404,7 +407,7 @@ export const OrdenesPage: React.FC = () => {
                       {formatearFechaHora(o.fecha_hora_toma_muestra || o.fecha_solicitud)}
                     </td>
                     <td style={{ fontSize: "12.5px" }}>{formatearFechaHora(o.creado_en)}</td>
-                    {esAdmin && (
+                    {esSupervisor && (
                       <td style={{ fontSize: "12.5px" }}>
                         {o.autor ? `${o.autor.nombres} ${o.autor.apellido_paterno}` : "—"}
                       </td>
@@ -418,7 +421,7 @@ export const OrdenesPage: React.FC = () => {
                           onClick={() => navigate(`/ordenes/${o.id}/captura`)}
                           title="Continuar captura de resultados"
                         >
-                          {esAdmin ? "Ver captura" : "Continuar captura"}
+                          {esSoloLectura(o) ? "Ver captura" : "Continuar captura"}
                         </button>
 
                         {/* Acción secundaria: Detalle */}
@@ -432,7 +435,7 @@ export const OrdenesPage: React.FC = () => {
                         </button>
 
                         {/* Descarte con confirmación */}
-                        {!esAdmin && o.estado_trabajo !== "PUBLICADA" && (
+                        {!esSoloLectura(o) && o.estado_trabajo !== "PUBLICADA" && (
                           <button
                             type="button"
                             className="lis-btn lis-btn-danger lis-btn-sm"

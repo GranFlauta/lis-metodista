@@ -40,14 +40,14 @@ class TestCatalogoAPI(IntegrationTestCase):
 
     def test_09_estudios_activos_y_seleccion_parcial(self) -> None:
         """
-        9. Devuelve exactamente los 13 estudios activos; solo Inmunoserología tiene
+        9. Devuelve exactamente los 14 estudios activos; solo Inmunoserología tiene
         seleccion_parcial y grupos (incluye VIH y PCR_SEMICUANT); los demás grupos = null.
         """
         resp = self.client.get("/api/catalogo/estudios", headers=self.bio_headers)
         self.assertEqual(resp.status_code, 200)
 
         estudios = resp.json()
-        self.assertEqual(len(estudios), 13, f"Se esperaban 13 estudios activos, llegaron {len(estudios)}")
+        self.assertEqual(len(estudios), 14, f"Se esperaban 14 estudios activos, llegaron {len(estudios)}")
 
         estudios_por_codigo = {e["codigo"]: e for e in estudios}
         self.assertIn("INMUNOSEROLOGIA", estudios_por_codigo)

@@ -6,8 +6,11 @@
  */
 
 import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
-import { EstudiosPerfil } from "../../components/EstudiosPerfil";
+import { EstudiosPerfil, nombrePerfilVisible, resumenEstudiosPerfil } from "../../components/EstudiosPerfil";
+import { Icono } from "../../components/Icono";
+import { BotonTema } from "../../components/TemaProvider";
 import {
   EstudioCatalogo,
   obtenerEstudiosCatalogoApi,
@@ -22,6 +25,7 @@ import {
 import { ApiError } from "../../api/client";
 
 export const CatalogoPage: React.FC = () => {
+  const navigate = useNavigate();
   const [pestana, setPestana] = useState<"estudios" | "perfiles">("estudios");
   const [estudios, setEstudios] = useState<EstudioCatalogo[]>([]);
   const [perfiles, setPerfiles] = useState<PerfilCatalogo[]>([]);
@@ -29,6 +33,7 @@ export const CatalogoPage: React.FC = () => {
   const [nombrePerfilRapido, setNombrePerfilRapido] = useState("");
   const [estudiosPerfilRapido, setEstudiosPerfilRapido] = useState<Record<string, string[]>>({});
   const [perfilRapidoEditando, setPerfilRapidoEditando] = useState<number | null>(null);
+  const [perfilEditorAbierto, setPerfilEditorAbierto] = useState(false);
   const [cargando, setCargando] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
@@ -70,6 +75,17 @@ export const CatalogoPage: React.FC = () => {
     setNombrePerfilRapido(perfil?.nombre || "");
     setPerfilRapidoEditando(perfil?.id ?? null);
     setEstudiosPerfilRapido(Object.fromEntries((perfil?.estudios || []).map((item) => [item.codigo, item.grupos || []])));
+    setPerfilEditorAbierto(true);
+    setError(null);
+    setMensaje("");
+  };
+
+  const handleAtrasCatalogo = () => {
+    if (perfilEditorAbierto) {
+      setPerfilEditorAbierto(false);
+      return;
+    }
+    navigate(-1);
   };
 
   const guardarPerfilRapido = async () => {
@@ -85,9 +101,12 @@ export const CatalogoPage: React.FC = () => {
         ? await actualizarPerfilRapidoApi(perfilRapidoEditando, payload)
         : await crearPerfilRapidoApi(payload);
       setPerfilesRapidos((prev) => perfilRapidoEditando ? prev.map((item) => item.id === saved.id ? saved : item) : [...prev, saved]);
-      cargarEditorPerfil();
+      setPerfilRapidoEditando(null);
+      setNombrePerfilRapido("");
+      setEstudiosPerfilRapido({});
+      setPerfilEditorAbierto(false);
       setError(null);
-      setMensaje(`Perfil “${saved.nombre}” guardado con ${saved.estudios.length} estudios.`);
+      setMensaje(`“${nombrePerfilVisible(saved.nombre)}” guardado con ${saved.estudios.length} estudios.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo guardar el perfil rápido.");
     } finally {
@@ -97,10 +116,15 @@ export const CatalogoPage: React.FC = () => {
 
   return (
     <div className="lis-catalog-page">
-        <div className="lis-page-header">
-          <div><h2>Catálogo clínico</h2><p className="lis-page-sub">Consulta los estudios disponibles y organiza tus perfiles rápidos.</p></div>
-        </div>
-
+      <header className="lis-catalog-page-header">
+        <button type="button" className="lis-new-order-back" onClick={handleAtrasCatalogo}>
+          <Icono nombre="flecha" size={16} />
+          ATRÁS
+        </button>
+        <h1>{perfilEditorAbierto ? (perfilRapidoEditando ? "EDITAR PERFIL" : "CREAR PERFIL") : "CATÁLOGO CLÍNICO"}</h1>
+        <div className="lis-catalog-page-theme"><BotonTema soloIcono /></div>
+      </header>
+      {!perfilEditorAbierto && <>
         <div className="lis-catalog-tabs" aria-label="Secciones del catálogo">
           <button
             type="button"
@@ -108,7 +132,7 @@ export const CatalogoPage: React.FC = () => {
             className={`lis-btn ${pestana === "estudios" ? "lis-btn-primary" : "lis-btn-text"}`}
             aria-pressed={pestana === "estudios"}
           >
-            Estudios Activos ({estudios.length})
+            Estudios activos ({estudios.length})
           </button>
           <button
             type="button"
@@ -119,26 +143,47 @@ export const CatalogoPage: React.FC = () => {
             Perfiles y accesos rápidos ({perfiles.length + perfilesRapidos.length})
           </button>
         </div>
+      </>}
 
-        <div className="lis-catalog-body">
-          {cargando && (
-            <div className="lis-table-loading">
-              <CargaLaboratorio mensaje="Cargando catálogo clínico…" />
-            </div>
-          )}
+      <div className="lis-catalog-body">
+        {cargando && (
+          <div className="lis-table-loading">
+            <CargaLaboratorio mensaje="Cargando catálogo clínico…" />
+          </div>
+        )}
 
-          {error && <div className="lis-alert lis-alert-error" role="alert">{error} {!estudios.length && <button type="button" className="lis-btn lis-btn-secondary" onClick={() => setRecarga((valor) => valor + 1)}>Reintentar</button>}</div>}
-          {mensaje && <div className="lis-alert lis-alert-success" role="status">{mensaje}</div>}
+        {error && <div className="lis-alert lis-alert-error" role="alert">{error} {!estudios.length && <button type="button" className="lis-btn lis-btn-secondary" onClick={() => setRecarga((valor) => valor + 1)}>Reintentar</button>}</div>}
+        {mensaje && <div className="lis-alert lis-alert-success" role="status">{mensaje}</div>}
 
-          {!cargando && pestana === "estudios" && (
-            <div className="lis-catalog-accordion" aria-label="Estudios por sección">
-              {[...new Set(estudios.map((estudio) => estudio.categoria))].map((categoria) => {
-                const items = estudios.filter((estudio) => estudio.categoria === categoria);
-                return <details key={categoria}>
-                  <summary>{categoria} · {items.length} {items.length === 1 ? "estudio" : "estudios"}</summary>
-                  <div className="lis-catalog-accordion-content">
-                    {items.map((estudio) => <details key={estudio.codigo} className="lis-catalog-study-fields">
-                      <summary><span className="lis-chip">{estudio.codigo}</span> {estudio.nombre}</summary>
+        {!cargando && !perfilEditorAbierto && pestana === "estudios" && (
+          <div className="lis-catalog-accordion" aria-label="Estudios por sección">
+            {[...new Set(estudios.map((estudio) => estudio.categoria))].map((categoria) => {
+              const items = estudios.filter((estudio) => estudio.categoria === categoria);
+              return <details
+                key={categoria}
+                className="lis-catalog-category"
+                data-study-code={items[0]?.codigo}
+              >
+                <summary>{categoria} · {items.length} {items.length === 1 ? "estudio" : "estudios"}</summary>
+                <div className="lis-catalog-accordion-content">
+                  {items.map((estudio) => {
+                    const totalCampos = estudio.seleccion_parcial
+                      ? (estudio.grupos || []).reduce((total, grupo) => total + grupo.parametros.length, 0)
+                      : (estudio.parametros || []).length;
+                    const totalGrupos = estudio.seleccion_parcial ? estudio.grupos?.length || 0 : 0;
+                    return <details
+                      key={estudio.codigo}
+                      className="lis-catalog-study-fields"
+                      data-study-code={estudio.codigo}
+                    >
+                      <summary>
+                        <span className="lis-catalog-study-code">{estudio.codigo}</span>
+                        <span className="lis-catalog-study-name">{estudio.nombre}</span>
+                        <span className="lis-catalog-content-count">
+                          {totalGrupos > 0 && `${totalGrupos} ${totalGrupos === 1 ? "subestudio" : "subestudios"} · `}
+                          {totalCampos} {totalCampos === 1 ? "campo" : "campos"}
+                        </span>
+                      </summary>
                       {estudio.seleccion_parcial && estudio.grupos?.length ? <div className="lis-catalog-groups">
                         {estudio.grupos.map((grupo) => <details key={grupo.codigo}>
                           <summary>{grupo.codigo.replace(/_/g, " ")} · {grupo.parametros.length} campos</summary>
@@ -147,106 +192,193 @@ export const CatalogoPage: React.FC = () => {
                       </div> : <ul className="lis-catalog-field-list">
                         {(estudio.parametros || []).map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}
                       </ul>}
-                    </details>)}
-                  </div>
-                </details>;
-              })}
-            </div>
-          )}
+                    </details>;
+                  })}
+                </div>
+              </details>;
+            })}
+          </div>
+        )}
 
-          {!cargando && pestana === "perfiles" && (
-            <div>
-            <div className="lis-catalog-accordion" aria-label="Perfiles predefinidos">
-              {perfiles.map((perfil) => <details key={perfil.codigo}>
-                <summary><span className="lis-chip">{perfil.codigo}</span> {perfil.nombre} · {perfil.estudios.length} estudios</summary>
-                <div className="lis-catalog-accordion-content">
-                  <EstudiosPerfil items={perfil.estudios} catalogo={estudios} />
-                </div>
-              </details>)}
-            </div>
-            <section className="lis-quick-profile-editor">
-              <h4>Perfiles rápidos personalizados</h4>
-              {!perfilesRapidos.length ? <p className="lis-text-muted">Aún no hay perfiles personalizados.</p> : (
-                <div className="lis-quick-profile-list" aria-label="Perfiles rápidos personalizados">
-                  {perfilesRapidos.map((perfil) => <article className="lis-quick-profile-item" key={perfil.id}>
-                    <details className="lis-quick-profile-details">
-                      <summary>
-                        <strong>{perfil.nombre}</strong>
-                        <span>{perfil.estudios.length} {perfil.estudios.length === 1 ? "estudio" : "estudios"}</span>
-                        {perfilRapidoEditando === perfil.id && <span className="lis-chip lis-chip-primary">Editando</span>}
-                      </summary>
-                      <EstudiosPerfil items={perfil.estudios} catalogo={estudios} />
-                    </details>
-                    <div className="lis-quick-profile-actions lis-quick-profile-card-actions">
-                      <button type="button" className="lis-btn lis-btn-text" onClick={() => cargarEditorPerfil(perfil)}>Editar</button>
-                      <button type="button" className="lis-btn lis-btn-text" onClick={async () => {
-                        if (!window.confirm(`¿Eliminar el perfil “${perfil.nombre}”?`)) return;
-                        try {
-                          await eliminarPerfilRapidoApi(perfil.id);
-                          setPerfilesRapidos((prev) => prev.filter((item) => item.id !== perfil.id));
-                          if (perfilRapidoEditando === perfil.id) cargarEditorPerfil();
-                          setMensaje("Perfil rápido eliminado.");
-                          setError(null);
-                        } catch (err) {
-                          setError(err instanceof ApiError ? err.message : "No se pudo eliminar el perfil rápido.");
-                        }
-                      }}>Eliminar</button>
-                    </div>
-                  </article>)}
-                </div>
-              )}
-              <label className="lis-form-field">Nombre del perfil
-                <input value={nombrePerfilRapido} maxLength={100} onChange={(e) => setNombrePerfilRapido(e.target.value)} />
-              </label>
-              <div className="lis-catalog-accordion lis-catalog-profile-editor" aria-label="Seleccionar estudios y campos del perfil">
-                {[...new Set(estudios.map((estudio) => estudio.categoria))].map((categoria) => {
-                  const items = estudios.filter((estudio) => estudio.categoria === categoria);
-                  return <details key={categoria}>
-                    <summary>{categoria} · {items.length} estudios</summary>
+        {!cargando && !perfilEditorAbierto && pestana === "perfiles" && (
+          <div className="lis-catalog-profile-directory">
+            <section className="lis-catalog-profile-section" aria-labelledby="lis-default-profiles-heading">
+              <header className="lis-catalog-profile-section-header is-default-profile">
+                <h3 id="lis-default-profiles-heading">PERFILES PREDEFINIDOS</h3>
+              </header>
+              <div className="lis-catalog-accordion" aria-label="Perfiles predefinidos">
+                {perfiles.map((perfil) => {
+                  const nombre = nombrePerfilVisible(perfil.nombre);
+                  const resumen = resumenEstudiosPerfil(perfil.estudios, estudios);
+                  const cantidad = perfil.estudios.length;
+                  return <details key={perfil.codigo} className="lis-catalog-default-profile">
+                    <summary>
+                      <span className="lis-catalog-profile-heading">
+                        <strong>{nombre} ({cantidad} {cantidad === 1 ? "estudio" : "estudios"})</strong>
+                        <span className="lis-catalog-profile-ticker" title={resumen}>
+                          <span>{resumen}</span>
+                        </span>
+                      </span>
+                    </summary>
                     <div className="lis-catalog-accordion-content">
-                      {items.map((estudio) => {
-                        const gruposActuales = estudiosPerfilRapido[estudio.codigo];
-                        return <div className="lis-catalog-study-row" key={estudio.codigo}>
-                          <label><input type="checkbox" checked={gruposActuales !== undefined} onChange={(e) => setEstudiosPerfilRapido((prev) => {
-                            const next = { ...prev };
-                            if (e.target.checked) next[estudio.codigo] = [];
-                            else delete next[estudio.codigo];
-                            return next;
-                          })} /> {estudio.nombre}</label>
-                          <details className="lis-catalog-study-fields">
-                            <summary>{estudio.seleccion_parcial ? "Seleccionar grupos y ver campos" : `Ver campos (${estudio.parametros?.length || 0})`}</summary>
-                            {estudio.seleccion_parcial ? <div className="lis-catalog-groups">
-                              {estudio.grupos?.map((grupo) => <details key={grupo.codigo}>
-                                <summary>{grupo.codigo.replace(/_/g, " ")} · {grupo.parametros.length} campos</summary>
-                                <div className="lis-catalog-group-choice">
-                                  <label><input type="checkbox" checked={gruposActuales?.includes(grupo.codigo) || false} disabled={gruposActuales === undefined} onChange={(e) => setEstudiosPerfilRapido((prev) => ({
-                                  ...prev,
-                                  [estudio.codigo]: e.target.checked
-                                    ? [...(prev[estudio.codigo] || []), grupo.codigo]
-                                    : (prev[estudio.codigo] || []).filter((item) => item !== grupo.codigo),
-                                }))} /> Incluir grupo</label>
-                                <ul>{grupo.parametros.map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}</ul>
-                                </div>
-                              </details>)}
-                            </div> : <ul className="lis-catalog-field-list">
-                              {(estudio.parametros || []).map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}
-                            </ul>}
-                          </details>
-                        </div>;
-                      })}
+                      <EstudiosPerfil items={perfil.estudios} catalogo={estudios} />
                     </div>
                   </details>;
                 })}
               </div>
-              <div className="lis-quick-profile-actions">
-                <button type="button" className="lis-btn lis-btn-secondary" onClick={() => cargarEditorPerfil()}>Limpiar</button>
-                <button type="button" className="lis-btn lis-btn-primary" disabled={guardando || !nombrePerfilRapido.trim() || !Object.keys(estudiosPerfilRapido).length || Object.entries(estudiosPerfilRapido).some(([codigo, grupos]) => estudios.find((item) => item.codigo === codigo)?.seleccion_parcial && !grupos.length)} onClick={guardarPerfilRapido}>{guardando ? "Guardando…" : perfilRapidoEditando ? "Guardar cambios" : "Crear perfil rápido"}</button>
+            </section>
+
+            <section className="lis-catalog-profile-section" aria-labelledby="lis-custom-profiles-heading">
+              <header className="lis-catalog-profile-section-header is-custom-profile">
+                <h3 id="lis-custom-profiles-heading">PERFILES PERSONALIZADOS</h3>
+                <button type="button" className="lis-btn lis-btn-primary" onClick={() => cargarEditorPerfil()}>
+                  Crear perfil
+                </button>
+              </header>
+              {!perfilesRapidos.length ? <p className="lis-text-muted">Aún no hay perfiles personalizados.</p> : (
+                <div className="lis-catalog-profile-list" aria-label="Perfiles rápidos personalizados">
+                  {perfilesRapidos.map((perfil) => {
+                    const nombre = nombrePerfilVisible(perfil.nombre);
+                    const resumen = resumenEstudiosPerfil(perfil.estudios, estudios);
+                    return <article className="lis-catalog-profile-row" key={perfil.id}>
+                      <button
+                        type="button"
+                        className="lis-catalog-profile-open is-custom-profile"
+                        onClick={() => cargarEditorPerfil(perfil)}
+                        title={resumen}
+                        aria-label={`Editar ${nombre}`}
+                      >
+                        <span className="lis-catalog-profile-marker" aria-hidden="true" />
+                        <span className="lis-catalog-profile-row-content">
+                          <strong>{nombre} ({perfil.estudios.length} {perfil.estudios.length === 1 ? "estudio" : "estudios"})</strong>
+                          <span className="lis-catalog-profile-ticker" title={resumen}>
+                            <span>{resumen}</span>
+                          </span>
+                        </span>
+                      </button>
+                      <div className="lis-catalog-profile-actions">
+                        <button
+                          type="button"
+                          className="lis-btn lis-btn-text lis-btn-sm"
+                          onClick={async () => {
+                            if (!window.confirm(`¿Eliminar el perfil “${nombre}”?`)) return;
+                            try {
+                              await eliminarPerfilRapidoApi(perfil.id);
+                              setPerfilesRapidos((prev) => prev.filter((item) => item.id !== perfil.id));
+                              if (perfilRapidoEditando === perfil.id) {
+                                setPerfilRapidoEditando(null);
+                                setNombrePerfilRapido("");
+                                setEstudiosPerfilRapido({});
+                              }
+                              setMensaje("Perfil rápido eliminado.");
+                              setError(null);
+                            } catch (err) {
+                              setError(err instanceof ApiError ? err.message : "No se pudo eliminar el perfil rápido.");
+                            }
+                          }}
+                          title={`Eliminar ${nombre}`}
+                          aria-label={`Eliminar ${nombre}`}
+                        >
+                          <Icono nombre="eliminar" size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          className="lis-btn lis-btn-text lis-btn-sm"
+                          onClick={() => cargarEditorPerfil(perfil)}
+                          title={`Editar ${nombre}`}
+                          aria-label={`Editar ${nombre}`}
+                        >
+                          <Icono nombre="editar" size={16} />
+                        </button>
+                      </div>
+                    </article>;
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {!cargando && pestana === "perfiles" && perfilEditorAbierto && (
+          <div className="lis-catalog-profile-editor-page">
+            <section className="lis-catalog-profile-form-block" aria-labelledby="lis-profile-form-heading">
+              <header className="lis-catalog-profile-form-header">
+                <h3 id="lis-profile-form-heading">PERFIL RÁPIDO</h3>
+              </header>
+              <div className="lis-catalog-profile-form-content">
+                <label className="lis-form-field">Nombre del perfil
+                  <input value={nombrePerfilRapido} maxLength={100} onChange={(e) => setNombrePerfilRapido(e.target.value)} />
+                </label>
+                <h4>Estudios incluidos</h4>
+                <div className="lis-catalog-accordion lis-catalog-profile-editor" aria-label="Seleccionar estudios y campos del perfil">
+                  {[...new Set(estudios.map((estudio) => estudio.categoria))].map((categoria) => {
+                    const items = estudios.filter((estudio) => estudio.categoria === categoria);
+                    return <details
+                      key={categoria}
+                      className="lis-catalog-category"
+                      data-study-code={items[0]?.codigo}
+                    >
+                      <summary>{categoria} · {items.length} {items.length === 1 ? "estudio" : "estudios"}</summary>
+                      <div className="lis-catalog-accordion-content">
+                        {items.map((estudio) => {
+                          const gruposActuales = estudiosPerfilRapido[estudio.codigo];
+                          const totalCampos = estudio.seleccion_parcial
+                            ? (estudio.grupos || []).reduce((total, grupo) => total + grupo.parametros.length, 0)
+                            : (estudio.parametros || []).length;
+                          const totalGrupos = estudio.seleccion_parcial ? estudio.grupos?.length || 0 : 0;
+                          return <div className="lis-catalog-study-row" key={estudio.codigo}>
+                            <label className="lis-catalog-study-choice">
+                              <input type="checkbox" checked={gruposActuales !== undefined} onChange={(e) => setEstudiosPerfilRapido((prev) => {
+                                const next = { ...prev };
+                                if (e.target.checked) next[estudio.codigo] = [];
+                                else delete next[estudio.codigo];
+                                return next;
+                              })} />
+                              <span className="lis-catalog-study-color-name" data-study-code={estudio.codigo}>{estudio.nombre}</span>
+                            </label>
+                            <details className="lis-catalog-study-fields" data-study-code={estudio.codigo}>
+                              <summary>
+                                {totalGrupos > 0 && `${totalGrupos} ${totalGrupos === 1 ? "subestudio" : "subestudios"} · `}
+                                {totalCampos} {totalCampos === 1 ? "campo" : "campos"}
+                              </summary>
+                              {estudio.seleccion_parcial ? <div className="lis-catalog-groups">
+                                {estudio.grupos?.map((grupo) => <details key={grupo.codigo}>
+                                  <summary>{grupo.codigo.replace(/_/g, " ")} · {grupo.parametros.length} campos</summary>
+                                  <div className="lis-catalog-group-choice">
+                                    <label><input type="checkbox" checked={gruposActuales?.includes(grupo.codigo) || false} disabled={gruposActuales === undefined} onChange={(e) => setEstudiosPerfilRapido((prev) => ({
+                                      ...prev,
+                                      [estudio.codigo]: e.target.checked
+                                        ? [...(prev[estudio.codigo] || []), grupo.codigo]
+                                        : (prev[estudio.codigo] || []).filter((item) => item !== grupo.codigo),
+                                    }))} /> Incluir subestudio</label>
+                                    <ul>{grupo.parametros.map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}</ul>
+                                  </div>
+                                </details>)}
+                              </div> : <ul className="lis-catalog-field-list">
+                                {(estudio.parametros || []).map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}
+                              </ul>}
+                            </details>
+                          </div>;
+                        })}
+                      </div>
+                    </details>;
+                  })}
+                </div>
+                <div className="lis-catalog-profile-form-actions">
+                  <button
+                    type="button"
+                    className="lis-btn lis-btn-primary"
+                    disabled={guardando || !nombrePerfilRapido.trim() || !Object.keys(estudiosPerfilRapido).length || Object.entries(estudiosPerfilRapido).some(([codigo, grupos]) => estudios.find((item) => item.codigo === codigo)?.seleccion_parcial && !grupos.length)}
+                    onClick={guardarPerfilRapido}
+                  >
+                    {guardando ? "Guardando…" : perfilRapidoEditando ? "Guardar cambios" : "Crear perfil"}
+                  </button>
+                </div>
               </div>
             </section>
-            </div>
-          )}
-        </div>
-
+          </div>
+        )}
+      </div>
     </div>
   );
 };

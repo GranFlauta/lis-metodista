@@ -99,6 +99,7 @@ class UsuarioResumenResponse(BaseModel):
     apellido_paterno: str = Field(..., description="Primer apellido.")
     apellido_materno: str | None = Field(default=None, description="Segundo apellido.")
     rol: str = Field(..., description="Rol (ADMIN o BIOQUIMICO).")
+    escritura_habilitada: bool = True
 
     @field_validator("rol", mode="before")
     @classmethod
@@ -121,6 +122,7 @@ class MeResponse(BaseModel):
     apellido_materno: str | None = Field(default=None, description="Segundo apellido.")
     rol: str = Field(..., description="Rol.")
     debe_cambiar_password: bool = Field(..., description="Flag de cambio obligatorio de clave.")
+    escritura_habilitada: bool = True
 
     @field_validator("rol", mode="before")
     @classmethod

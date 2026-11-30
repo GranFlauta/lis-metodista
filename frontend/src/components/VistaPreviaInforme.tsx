@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { generarVistaPreviaApi, VistaPreviaInforme as Documento, VistaPreviaPayload } from "../api/resultados";
+import { generarVistaPreviaEdicionApi } from "../api/informes";
 import { ApiError } from "../api/client";
 import { CargaLaboratorio } from "./MarcaLaboratorio";
 import { Icono } from "./Icono";
@@ -9,10 +10,13 @@ interface Props {
   ordenId: number;
   payload: VistaPreviaPayload;
   habilitada: boolean;
+  folioEdicion?: string;
+  edicionId?: number;
+  pausada?: boolean;
 }
 
 /** Páginas Carta de pantalla, sin visor PDF ni acciones de emisión. */
-export function VistaPreviaInforme({ ordenId, payload, habilitada }: Props) {
+export function VistaPreviaInforme({ ordenId, payload, habilitada, folioEdicion, edicionId, pausada = false }: Props) {
   const [documento, setDocumento] = useState<Documento | null>(null);
   const [actualizando, setActualizando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +27,7 @@ export function VistaPreviaInforme({ ordenId, payload, habilitada }: Props) {
   useEffect(() => {
     setDocumento(null);
     setPantallaCompleta(false);
-  }, [ordenId]);
+  }, [ordenId, folioEdicion, edicionId]);
 
   useEffect(() => {
     if (!habilitada) {
@@ -33,13 +37,21 @@ export function VistaPreviaInforme({ ordenId, payload, habilitada }: Props) {
       setError(null);
       return;
     }
+    // Con cambios pendientes se conserva la última imagen y se prioriza cálculo
+    // y persistencia. Al confirmar el guardado se genera una sola vista nueva.
+    if (pausada) {
+      setActualizando(false);
+      return;
+    }
     let vigente = true;
     const controller = new AbortController();
     setActualizando(true);
     setError(null);
     const timer = window.setTimeout(async () => {
       try {
-        const respuesta = await generarVistaPreviaApi(ordenId, payload, controller.signal);
+        const respuesta = folioEdicion && edicionId
+          ? await generarVistaPreviaEdicionApi(folioEdicion, edicionId, payload, controller.signal)
+          : await generarVistaPreviaApi(ordenId, payload, controller.signal);
         if (vigente) setDocumento(respuesta);
       } catch (err) {
         if (vigente && !controller.signal.aborted) {
@@ -48,13 +60,13 @@ export function VistaPreviaInforme({ ordenId, payload, habilitada }: Props) {
       } finally {
         if (vigente) setActualizando(false);
       }
-    }, 600);
+    }, 300);
     return () => {
       vigente = false;
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [ordenId, payload, habilitada]);
+  }, [ordenId, payload, habilitada, pausada, folioEdicion, edicionId]);
 
   useEffect(() => {
     if (!pantallaCompleta) return;
@@ -85,7 +97,7 @@ export function VistaPreviaInforme({ ordenId, payload, habilitada }: Props) {
 
   const estado = <div className="lis-preview-status" role="status" aria-live="polite">
     <span className={`lis-preview-status-dot ${actualizando ? "is-working" : ""}`} aria-hidden="true" />
-    {error || (actualizando ? "Actualizando vista previa…" : documento ? `Carta · ${documento.paginas.length} página(s) · No aprobado` : "Vista previa del informe")}
+    {error || (pausada ? "Vista previa pendiente del guardado" : actualizando ? "Actualizando vista previa…" : documento ? `Carta · ${documento.paginas.length} página(s) · No aprobado` : "Vista previa del informe")}
   </div>;
 
   return <>

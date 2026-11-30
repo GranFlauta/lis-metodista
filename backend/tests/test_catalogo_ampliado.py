@@ -119,7 +119,7 @@ class CatalogoAmpliadoTests(IntegrationTestCase):
 
     def test_catalogo_parasitologia_independiente_y_vdrl_con_tipo_anterior(self):
         catalogo = self.client.get("/api/catalogo/estudios", headers=self.headers).json()
-        self.assertEqual(len(catalogo), 13)
+        self.assertEqual(len(catalogo), 14)
         inmuno = next(e for e in catalogo if e["codigo"] == "INMUNOSEROLOGIA")
         grupos = {g["codigo"]: g for g in inmuno["grupos"]}
         self.assertIn("PARASITOLOGIA", grupos)
@@ -176,7 +176,7 @@ class CatalogoAmpliadoTests(IntegrationTestCase):
         esperados = {
             "H_PYLORI_SUERO": ("HELICOBACTER PYLORI", ["Negativo", "Positivo"], "Suero"),
             "H_PYLORI_HECES_INMUNO": ("HELICOBACTER PYLORI", ["No reactivo", "Reactivo"], "Heces"),
-            "SANGRE_OCULTA_HECES_INMUNO": ("Sangre oculta en heces", ["No reactivo", "Reactivo"], "Heces"),
+            "SANGRE_OCULTA_HECES_INMUNO": ("SANGRE OCULTA EN HECES", ["No reactivo", "Reactivo"], "Heces"),
         }
         self.assertFalse(inmuno["secciones"][0]["columnas"]["unidad"])
         self.assertFalse(inmuno["secciones"][0]["columnas"]["referencia"])
@@ -263,7 +263,10 @@ class CatalogoAmpliadoTests(IntegrationTestCase):
             "parametro": parametro_suero,
             "usuario": self.bio.id_usuario,
         })
-        self.db.commit()
+        # La simulación histórica pertenece a esta transacción. Un commit aquí
+        # agregaba H_PYLORI_SUERO al catálogo activo y contaminaba las pruebas
+        # posteriores aunque la migración se revirtiera en `finally`.
+        self.db.flush()
 
         ruta = Path(__file__).parents[1] / "alembic/versions/0016_parasitologia_en_inmunoserologia.py"
         spec = importlib.util.spec_from_file_location("migracion_parasitologia_inmunoserologia", ruta)

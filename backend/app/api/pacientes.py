@@ -8,6 +8,7 @@ PROMPT_FASE_2.md §8.2:
 - REGLA: No existe DELETE de pacientes.
 """
 from __future__ import annotations
+from app.api.deps import require_clinical
 
 import re
 from datetime import date, datetime, timezone
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_auth, require_bioquimico, registrar_evento_seguridad, obtener_ip_cliente
 from app.core.clock import ahora
 from app.core.database import get_db
+from app.core.roles import CLINICAL_ROLES, WORKING_ROLES, can_supervise, supervision_action
 from app.core.errors import ConflictoError, NoEncontradoError, ValidacionError
 from app.models.order import Orden
 from app.models.patient import Paciente
@@ -30,7 +32,7 @@ from app.schemas.paciente import (
     PacienteUpdate,
 )
 
-router = APIRouter(prefix="/api/pacientes", tags=["Pacientes"])
+router = APIRouter(prefix="/api/pacientes", tags=["Pacientes"], dependencies=[Depends(require_clinical)])
 
 
 def normalizar_texto(texto: Optional[str]) -> Optional[str]:
@@ -117,6 +119,14 @@ def comprobar_unicidad_ci(
         )
 
 
+def contar_ordenes_paciente(db: Session, id_paciente: int) -> int:
+    """Cantidad de órdenes existentes, sin filtrar por estado ni autor.
+
+    Sólo expone un agregado; no da acceso al contenido de borradores ajenos.
+    """
+    return db.query(func.count(Orden.id_orden)).filter(Orden.id_paciente == id_paciente).scalar() or 0
+
+
 @router.get("", response_model=PacienteListaResponse)
 def listar_pacientes(
     request: Request,
@@ -190,7 +200,7 @@ def listar_pacientes(
         else:
             raise ValidacionError("El parámetro con_pendientes debe ser booleano ('true' o 'false').")
 
-    es_admin = bool(current_user.rol and getattr(current_user.rol, "nombre", None) == "ADMIN")
+    es_admin = can_supervise(current_user)
 
     pendientes_subq = db.query(func.count(Orden.id_orden)).filter(
         Orden.id_paciente == Paciente.id_paciente,
@@ -200,6 +210,12 @@ def listar_pacientes(
         pendientes_subq = pendientes_subq.filter(Orden.id_usuario_autor == current_user.id_usuario)
 
     pendientes_expr = pendientes_subq.correlate(Paciente).scalar_subquery()
+    total_ordenes_expr = (
+        db.query(func.count(Orden.id_orden))
+        .filter(Orden.id_paciente == Paciente.id_paciente)
+        .correlate(Paciente)
+        .scalar_subquery()
+    )
 
     if filtrar_con_pendientes:
         query = query.filter(pendientes_expr > 0)
@@ -212,7 +228,7 @@ def listar_pacientes(
     )
 
     total = query.count()
-    results = query.add_columns(pendientes_expr).offset(offset).limit(limit).all()
+    results = query.add_columns(pendientes_expr, total_ordenes_expr).offset(offset).limit(limit).all()
 
     items: list[PacienteResponse] = []
     hay_pendientes_en_resultado = False
@@ -221,6 +237,7 @@ def listar_pacientes(
         pendientes_val = row[1] or 0
         p_resp = PacienteResponse.model_validate(paciente_obj)
         p_resp.pendientes = pendientes_val
+        p_resp.total_ordenes = row[2]
         if pendientes_val > 0:
             hay_pendientes_en_resultado = True
         items.append(p_resp)
@@ -228,7 +245,7 @@ def listar_pacientes(
     if es_admin and hay_pendientes_en_resultado:
         registrar_evento_seguridad(
             db=db,
-            accion="ADMIN_VE_PRIVADO",
+            accion=supervision_action(current_user),
             id_usuario=current_user.id_usuario,
             id_objetivo=None,
             ip=obtener_ip_cliente(request),
@@ -258,7 +275,7 @@ def obtener_paciente(
     if not paciente:
         raise NoEncontradoError(f"Paciente con id {id} no encontrado.")
 
-    es_admin = bool(current_user.rol and getattr(current_user.rol, "nombre", None) == "ADMIN")
+    es_admin = can_supervise(current_user)
     query_pend = db.query(func.count(Orden.id_orden)).filter(
         Orden.id_paciente == paciente.id_paciente,
         Orden.estado_trabajo.in_(["INCOMPLETO", "COMPLETO"]),
@@ -269,6 +286,7 @@ def obtener_paciente(
 
     p_resp = PacienteResponse.model_validate(paciente)
     p_resp.pendientes = pend_count
+    p_resp.total_ordenes = contar_ordenes_paciente(db, paciente.id_paciente)
     return p_resp
 
 
@@ -341,7 +359,9 @@ def crear_paciente(
     db.commit()
     db.refresh(paciente)
 
-    return PacienteResponse.model_validate(paciente)
+    respuesta = PacienteResponse.model_validate(paciente)
+    respuesta.total_ordenes = contar_ordenes_paciente(db, paciente.id_paciente)
+    return respuesta
 
 
 @router.patch("/{id}", response_model=PacienteResponse)
@@ -448,4 +468,6 @@ def actualizar_paciente(
     db.commit()
     db.refresh(paciente)
 
-    return PacienteResponse.model_validate(paciente)
+    respuesta = PacienteResponse.model_validate(paciente)
+    respuesta.total_ordenes = contar_ordenes_paciente(db, paciente.id_paciente)
+    return respuesta

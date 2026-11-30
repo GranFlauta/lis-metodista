@@ -7,26 +7,41 @@ from app.models.catalog import Parametro
 from app.models.result import ResultadoBorrador
 from app.reports.pdf import renderizar_html_informe
 from app.reports.presentation import estudios_para_informe
-from app.services.coagulacion_service import normalizar_unidad_coagulacion, unidad_coagulacion_editable
+from app.services.coagulacion_service import normalizar_unidad_captura, unidad_captura_editable
 from tests.test_grupo_sanguineo import CoagulogramaApiTestCase, PARAMETROS
 from tests.test_pdf_report import documento_aprobado
 
 
 class UnidadesCoagulacionTests(unittest.TestCase):
     def test_distingue_unidad_borrada_y_restauracion_del_catalogo(self):
-        self.assertIsNone(normalizar_unidad_coagulacion(None))
+        self.assertIsNone(normalizar_unidad_captura(None))
         for valor in ("", " ", "--"):
-            self.assertEqual(normalizar_unidad_coagulacion(valor), "")
-        self.assertEqual(normalizar_unidad_coagulacion(" seg "), "seg")
+            self.assertEqual(normalizar_unidad_captura(valor), "")
+        self.assertEqual(normalizar_unidad_captura(" seg "), "seg")
         for valor in ("x" * 31, 0, False, ["min"]):
             with self.subTest(valor=valor), self.assertRaises(ValidacionError):
-                normalizar_unidad_coagulacion(valor)
+                normalizar_unidad_captura(valor)
 
-    def test_solo_son_editables_los_numericos_del_grupo_coagulacion(self):
+    def test_edicion_de_unidad_se_limita_a_coagulacion_ego_microscopico_y_proteinograma(self):
         for definicion in PARAMETROS.values():
             parametro = Parametro(grupo=definicion.grupo, tipo_campo=definicion.tipo)
-            self.assertEqual(unidad_coagulacion_editable("COAGULOGRAMA", parametro), definicion.grupo == "COAGULACION")
-            self.assertFalse(unidad_coagulacion_editable("OTRO_ESTUDIO", parametro))
+            self.assertEqual(unidad_captura_editable("COAGULOGRAMA", parametro), definicion.grupo == "COAGULACION")
+            self.assertFalse(unidad_captura_editable("OTRO_ESTUDIO", parametro))
+        for tipo in ("RECUENTO_MICROSCOPICO", "TEXTO_LIBRE"):
+            parametro = Parametro(grupo="MICROSCOPICO", tipo_campo=tipo)
+            self.assertTrue(unidad_captura_editable("EGO", parametro))
+        self.assertFalse(unidad_captura_editable(
+            "EGO", Parametro(grupo="FISICO", tipo_campo="TEXTO_LIBRE")
+        ))
+        self.assertFalse(unidad_captura_editable(
+            "EGO", Parametro(grupo="MICROSCOPICO", tipo_campo="CALCULADO")
+        ))
+        for tipo in ("NUMERICO", "CALCULADO"):
+            parametro = Parametro(grupo="GENERAL", tipo_campo=tipo, unidad_medida="g/dl")
+            self.assertTrue(unidad_captura_editable("PROTEINOGRAMA", parametro))
+        self.assertFalse(unidad_captura_editable(
+            "PROTEINOGRAMA", Parametro(grupo="GENERAL", tipo_campo="CALCULADO", unidad_medida=None)
+        ))
 
 
 class CoagulacionApiTests(CoagulogramaApiTestCase):

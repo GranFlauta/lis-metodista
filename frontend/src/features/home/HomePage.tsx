@@ -8,6 +8,7 @@ import { Link } from "react-router-dom";
 import { listarOrdenesApi, obtenerResumenOrdenesApi, OrdenListItem } from "../../api/ordenes";
 import { useAuth } from "../auth/AuthProvider";
 import { MarcaLaboratorio, CargaLaboratorio } from "../../components/MarcaLaboratorio";
+import { esRolSupervisor } from "../../utils/roles";
 
 // Iconos SVG en línea sobrios
 const IconPlus = () => (
@@ -80,9 +81,24 @@ function formatearHora(isoString: string | null | undefined): string {
   }
 }
 
+function combinarOrdenesRecientes(grupos: OrdenListItem[][]): OrdenListItem[] {
+  const ordenesPorId = new Map<number, OrdenListItem>();
+  grupos.flat().forEach((orden) => ordenesPorId.set(orden.id, orden));
+
+  return Array.from(ordenesPorId.values())
+    .sort((a, b) => {
+      const fechaB = Date.parse(b.creado_en) || 0;
+      const fechaA = Date.parse(a.creado_en) || 0;
+      return fechaB - fechaA || b.id - a.id;
+    })
+    .slice(0, 15);
+}
+
 export const HomePage: React.FC = () => {
   const { usuario } = useAuth();
   const esAdmin = usuario?.rol === "ADMIN";
+  const esSupervisor = esRolSupervisor(usuario?.rol);
+  const puedeEscribir = usuario?.escritura_habilitada !== false;
 
   const [recientes, setRecientes] = useState<OrdenListItem[]>([]);
   const [pendientesCount, setPendientesCount] = useState<number | null>(null);
@@ -96,13 +112,26 @@ export const HomePage: React.FC = () => {
       setCargando(true);
       setError(null);
       try {
-        const [ordenesResp, resumenResp] = await Promise.all([
-          listarOrdenesApi({ limit: 15 }),
+        const consultasOrdenes = [
+          listarOrdenesApi({ limit: 15, id_autor: esAdmin ? undefined : usuario?.id }),
+        ];
+        if (!esSupervisor) {
+          consultasOrdenes.push(
+            listarOrdenesApi({
+              estado: "PUBLICADA",
+              limit: 15,
+              id_autor: usuario?.id,
+            }),
+          );
+        }
+
+        const [ordenesRespuestas, resumenResp] = await Promise.all([
+          Promise.all(consultasOrdenes),
           obtenerResumenOrdenesApi().catch(() => null),
         ]);
 
         if (!montado) return;
-        setRecientes(ordenesResp.items);
+        setRecientes(combinarOrdenesRecientes(ordenesRespuestas.map((respuesta) => respuesta.items)));
         if (resumenResp) {
           setPendientesCount(resumenResp.pendientes);
         }
@@ -122,34 +151,39 @@ export const HomePage: React.FC = () => {
     return () => {
       montado = false;
     };
-  }, []);
+  }, [esAdmin, esSupervisor, usuario?.id]);
 
   return (
     <div className="lis-home-container">
-      <section className="lis-home-cover" aria-label="Laboratorio Metodista">
-        <div className="lis-home-cover-brand"><MarcaLaboratorio /><div>
-          <span className="lis-eyebrow">Hospital Metodista · Laboratorio clínico</span>
-          <h2>BIENVENIDO, LIC. {[usuario?.nombres, usuario?.apellido_paterno, usuario?.apellido_materno].filter(Boolean).join(" ")}</h2>
-          <p>Pacientes, estudios y resultados en tu espacio de trabajo.</p>
-        </div></div>
+      <section className="lis-home-cover" aria-label="Bienvenida LABMET">
+        <div className="lis-home-cover-copy">
+          <h2>BIENVENIDA</h2>
+          <p className="lis-home-cover-name">
+            {usuario
+              ? `LIC. ${[usuario.nombres, usuario.apellido_paterno, usuario.apellido_materno].filter(Boolean).join(" ")}`
+              : ""}
+          </p>
+          <p className="lis-home-cover-tagline">TU ESPACIO DE TRABAJO</p>
+        </div>
+        <MarcaLaboratorio className="lis-home-cover-logo" apariencia="tema" />
         <div className="lis-home-cover-meta"><span>Tu jornada</span><strong>{new Intl.DateTimeFormat("es-BO", { weekday: "long", day: "numeric", month: "long", timeZone: "America/La_Paz" }).format(new Date())}</strong></div>
       </section>
       {/* 1. Fila de acciones rápidas (botones grandes) */}
       <div className="lis-quick-actions" role="region" aria-label="Acciones rápidas">
-        {!esAdmin && (
+        {!esAdmin && puedeEscribir && (
           <Link to="/ordenes/nueva" className="lis-btn-quick lis-btn-quick-primary">
             <IconPlus />
             <span>Nueva orden</span>
           </Link>
         )}
 
-        <Link to="/pacientes" className="lis-btn-quick">
+        <Link to="/pacientes" className="lis-btn-quick lis-btn-quick-search">
           <IconSearch />
           <span>Buscar paciente</span>
         </Link>
 
         {!esAdmin && (
-          <Link to="/ordenes" className="lis-btn-quick">
+          <Link to="/ordenes" className="lis-btn-quick lis-btn-quick-pending">
             <IconClock />
             <span>
               Mis pendientes {pendientesCount !== null ? `(${pendientesCount})` : ""}
@@ -159,26 +193,24 @@ export const HomePage: React.FC = () => {
 
         {esAdmin && (
           <>
-            <Link to="/ordenes" className="lis-btn-quick">
+            <Link to="/ordenes" className="lis-btn-quick lis-btn-quick-orders">
               <IconList />
               <span>Órdenes</span>
             </Link>
-            <Link to="/admin/usuarios" className="lis-btn-quick">
+            <Link to="/admin/usuarios" className="lis-btn-quick lis-btn-quick-users">
               <IconUsers />
               <span>Usuarios</span>
             </Link>
           </>
         )}
-        <Link to="/informes" className="lis-btn-quick">
+        <Link to="/informes" className="lis-btn-quick lis-btn-quick-reports">
           <IconClipboard />
           <span>Informes</span>
         </Link>
-      </div>
-
-      {/* Accesos a módulos disponibles, sin pantallas intermedias */}
-      <div className="lis-modulos-futuros-bar" role="region" aria-label="Módulos complementarios">
-        <span className="lis-shortcuts-label">Accesos directos</span>
-        <Link to="/papelera" className="lis-modulo-btn"><span className="lis-modulo-btn-title"><IconTrash2 /> Papelera y reciclaje</span></Link>
+        <Link to="/papelera" className="lis-btn-quick lis-btn-quick-trash">
+          <IconTrash2 />
+          <span>Papelera y reciclaje</span>
+        </Link>
       </div>
 
       {/* 2. Panel horizontal 'Recientes' a todo el ancho (últimos 15 trabajos) */}
@@ -203,7 +235,7 @@ export const HomePage: React.FC = () => {
         {!cargando && !error && recientes.length === 0 && (
           <div className="lis-empty-state">
             <p className="lis-empty-state-message">Aún no hay trabajos hoy</p>
-            {!esAdmin && (
+            {!esAdmin && puedeEscribir && (
               <Link to="/ordenes/nueva" className="lis-btn lis-btn-primary">
                 Nueva orden
               </Link>
@@ -213,7 +245,7 @@ export const HomePage: React.FC = () => {
 
         {!cargando && !error && recientes.length > 0 && (
           <div className="lis-table-responsive">
-            <table className="lis-table lis-table-dense">
+            <table className="lis-table lis-table-dense lis-home-recientes-table">
               <thead>
                 <tr>
                   <th style={{ minWidth: "220px" }}>Paciente</th>
@@ -247,25 +279,22 @@ export const HomePage: React.FC = () => {
                           ? orden.estudios_detalle.map((ed) => (
                               <span
                                 key={ed.codigo}
-                                className="lis-chip"
+                                className="lis-chip lis-study-color-chip"
+                                data-study-code={ed.codigo}
                                 title={ed.nombre}
                               >
                                 {ed.codigo}
                               </span>
                             ))
                           : orden.estudios.map((cod) => (
-                              <span key={cod} className="lis-chip">
+                              <span key={cod} className="lis-chip lis-study-color-chip" data-study-code={cod}>
                                 {cod}
                               </span>
                             ))}
                       </div>
                     </td>
-                    <td>
-                      <span
-                        className={`lis-status-badge lis-status-${orden.estado_trabajo.toLowerCase()}`}
-                      >
-                        {orden.estado_trabajo}
-                      </span>
+                    <td className="lis-home-status-cell" data-state={orden.estado_trabajo.toUpperCase()}>
+                      {orden.estado_trabajo}
                     </td>
                     <td>
                       {formatearHora(orden.fecha_hora_toma_muestra || orden.creado_en)}
@@ -277,10 +306,10 @@ export const HomePage: React.FC = () => {
                           : "—"}
                       </td>
                     )}
-                    <td className="lis-text-right">
+                    <td className="lis-text-right lis-home-action-cell">
                       <Link
                         to={`/ordenes/${orden.id}/captura`}
-                        className="lis-btn lis-btn-primary lis-btn-sm"
+                        className="lis-btn lis-btn-primary lis-btn-sm lis-home-action-btn"
                         title="Continuar captura de resultados"
                       >
                         Continuar

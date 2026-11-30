@@ -52,6 +52,7 @@ class PacienteResponse(BaseModel):
     telefono: Optional[str] = None
     creado_en: datetime
     pendientes: int = 0
+    total_ordenes: int = 0
 
 
 class PacienteListaResponse(BaseModel):

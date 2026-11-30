@@ -227,6 +227,7 @@ def login(
         apellido_paterno=usuario_db.apellido_paterno,
         apellido_materno=usuario_db.apellido_materno,
         rol=rol_nombre,
+        escritura_habilitada=usuario_db.escritura_habilitada,
     )
 
     return TokenResponse(
@@ -305,6 +306,7 @@ def refresh_token(
         apellido_paterno=usuario.apellido_paterno,
         apellido_materno=usuario.apellido_materno,
         rol=rol_nombre,
+        escritura_habilitada=usuario.escritura_habilitada,
     )
 
     config_sesion = obtener_config_sesion(db)
@@ -424,6 +426,7 @@ def get_me(
         apellido_materno=current_user.apellido_materno,
         rol=rol_nombre,
         debe_cambiar_password=current_user.debe_cambiar_password,
+        escritura_habilitada=current_user.escritura_habilitada,
     )
 
 

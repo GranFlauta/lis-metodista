@@ -3,6 +3,7 @@ import base64
 from copy import deepcopy
 from datetime import date
 from io import BytesIO
+import re
 
 from PIL import Image
 import pypdfium2 as pdfium
@@ -11,6 +12,7 @@ from weasyprint import HTML
 
 from app.catalog.definitions import CURVA_TOLERANCIA
 from app.reports.pdf import ASSETS_DIR, generar_informe_pdf, generar_vista_previa, renderizar_html_informe
+from app.reports.presentation import etiqueta_opcion_quimica_ego
 from app.schemas.resultado import VistaPreviaRequest
 from app.services.curva_service import construir_curva
 
@@ -44,6 +46,88 @@ def documento_aprobado(aprobado: bool, filas: int = 2) -> dict:
 
 
 class InformePDFTests(unittest.TestCase):
+    def test_referencia_personalizada_imprime_rango_y_unidad(self):
+        documento = documento_aprobado(False, filas=1)
+        documento["estudios"][0]["secciones"][0]["parametros"][0]["referencia"] = {
+            "texto": "mg/dL",
+            "inferior": "70",
+            "superior": "100",
+            "modificada": True,
+        }
+
+        html = renderizar_html_informe(documento)
+
+        self.assertIn("70 - 100 mg/dL", html)
+
+    def test_referencia_sin_unidad_no_duplica_el_rango_generado(self):
+        documento = documento_aprobado(False, filas=1)
+        documento["estudios"][0]["secciones"][0]["parametros"][0]["referencia"] = {
+            "texto": "70 - 100",
+            "inferior": "70",
+            "superior": "100",
+            "modificada": True,
+        }
+
+        html = renderizar_html_informe(documento)
+
+        self.assertIn("70 - 100", html)
+        self.assertNotIn("70 - 100 70 - 100", html)
+
+    def test_ego_imprime_columnas_configuradas_y_opciones_quimicas_presentadas(self):
+        documento = documento_aprobado(False)
+        documento["orden"]["observaciones"] = "Conclusión ficticia"
+        documento["estudios"] = [{
+            "codigo": "EGO",
+            "nombre": "Examen General de Orina",
+            "observaciones": "Nota ficticia",
+            "secciones": [
+                {
+                    "grupo": "FISICO",
+                    "columnas": {"unidad": False, "referencia": False, "bandera": False},
+                    "parametros": [{
+                        "codigo": "COLOR", "nombre": "Color", "valor": "Amarillo",
+                        "tipo_campo": "TEXTO_LIBRE", "unidad": None,
+                    }],
+                },
+                {
+                    "grupo": "QUIMICO",
+                    "formato": "SELECCION_SIMPLE",
+                    "columnas": {"unidad": False, "referencia": False, "bandera": False},
+                    "parametros": [{
+                        "codigo": "PROTEINAS", "nombre": "Proteínas", "valor": "+ 30 mg/dL",
+                        "tipo_campo": "SELECCION", "unidad": None,
+                    }],
+                },
+                {
+                    "grupo": "MICROSCOPICO",
+                    "columnas": {"unidad": True, "referencia": False, "bandera": False},
+                    "parametros": [{
+                        "codigo": "HEMATIES", "nombre": "Hematíes", "valor": "2-4",
+                        "tipo_campo": "RECUENTO_MICROSCOPICO", "unidad": "por campo",
+                    }],
+                },
+            ],
+        }]
+
+        html = renderizar_html_informe(documento)
+        tablas = dict(re.findall(
+            r'<table class="text-list ego-list" aria-label="([^"]+)">(.*?)</table>',
+            html,
+            flags=re.DOTALL,
+        ))
+
+        self.assertEqual(len(tablas), 3)
+        self.assertNotIn("<th>Unidad</th>", tablas["FISICO"])
+        self.assertNotIn("<th>Unidad</th>", tablas["QUIMICO"])
+        self.assertIn("<th>Unidad</th>", tablas["MICROSCOPICO"])
+        self.assertIn(">por campo<", tablas["MICROSCOPICO"])
+        self.assertIn(">30 mg/dL (+)<", tablas["QUIMICO"])
+        self.assertIn("NOTAS SOBRE EL ESTUDIO", html)
+        self.assertIn(">CONCLUSION<", html)
+        self.assertIn("thead th { text-align: left; text-transform: uppercase; }", html)
+        self.assertIn("td.numeric { text-align: left;", html)
+        self.assertEqual(etiqueta_opcion_quimica_ego("Trazas (15 mg/dL)"), "15 mg/dL (Trazas)")
+
     def test_troponina_cardíaca_se_imprime_sin_columnas_clinicas_numericas(self):
         documento = documento_aprobado(True)
         documento["estudios"] = [{
@@ -268,6 +352,31 @@ class InformePDFTests(unittest.TestCase):
         self.assertNotIn("estudio segundo ficticio", titulos[0])
         self.assertIn("estudio segundo ficticio", titulos[1])
 
+    def test_estudio_inicial_parte_en_la_primera_hoja_si_no_cabe_completo(self):
+        documento = documento_aprobado(True, filas=2)
+        documento["estudios"][0]["observaciones"] = "\n".join(
+            f"Nota ficticia {indice:02d}" for indice in range(35)
+        )
+        pdf_bytes = generar_informe_pdf(documento)
+
+        with pdfium.PdfDocument(pdf_bytes) as pdf:
+            self.assertGreaterEqual(len(pdf), 2)
+            textos = []
+            for indice in range(len(pdf)):
+                pagina = pdf[indice]
+                texto = pagina.get_textpage()
+                try:
+                    textos.append(texto.get_text_range())
+                finally:
+                    texto.close()
+                    pagina.close()
+
+        self.assertIn("Química", textos[0])
+        self.assertIn("Parámetro clínico 0", textos[0])
+        self.assertIn("Nota ficticia 00", textos[0])
+        self.assertNotIn("Nota ficticia 34", textos[0])
+        self.assertIn("Nota ficticia 34", "\n".join(textos[1:]))
+
     def test_logo_del_hospital_se_encuentra_centrado(self):
         documento = documento_aprobado(True)
         pagina = HTML(string=renderizar_html_informe(documento), base_url=f"{ASSETS_DIR.resolve().as_uri()}/").render().pages[0]
@@ -301,6 +410,9 @@ class InformePDFTests(unittest.TestCase):
         aprobado = renderizar_html_informe(documento_aprobado(True))
         self.assertIn("marca-agua-no-aprobado.svg", preliminar)
         self.assertIn("NO APROBADO", preliminar)
+        marca_agua = (ASSETS_DIR / "marca-agua-no-aprobado.svg").read_text()
+        self.assertIn("NO OFICIAL", marca_agua)
+        self.assertIn("NO APROBADO", marca_agua)
         self.assertNotIn("marca-agua-no-aprobado.svg", aprobado)
         self.assertIn("marca-agua-institucional.svg", aprobado)
 
@@ -371,12 +483,12 @@ class InformePDFTests(unittest.TestCase):
         self.assertEqual(vista["formato"], "Carta")
         self.assertEqual(len(vista["paginas"]), 1)
         pagina = vista["paginas"][0]
-        self.assertEqual((pagina["ancho"], pagina["alto"]), (1224, 1584))
+        self.assertEqual((pagina["ancho"], pagina["alto"]), (918, 1188))
         self.assertTrue(pagina["imagen"].startswith("data:image/png;base64,"))
         contenido = base64.b64decode(pagina["imagen"].split(",", 1)[1])
         self.assertFalse(contenido.startswith(b"%PDF"))
         with Image.open(BytesIO(contenido)) as imagen:
-            self.assertEqual(imagen.size, (1224, 1584))
+            self.assertEqual(imagen.size, (918, 1188))
 
     def test_no_se_puede_aprobar_desde_el_cuerpo_de_vista_previa(self):
         with self.assertRaises(ValidationError):

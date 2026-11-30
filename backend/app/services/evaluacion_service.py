@@ -18,6 +18,7 @@ from app.calculation.engine import (
     redondear,
     variables_de,
 )
+from app.catalog.definitions import EGO
 from app.core.clock import ahora
 from app.core.errors import (
     ConflictoError,
@@ -30,16 +31,21 @@ from app.models.order import Orden, OrdenEstudio, OrdenEstudioGrupo
 from app.models.patient import Paciente
 from app.models.result import ResultadoBorrador
 from app.models.user import Usuario
+from app.catalog.definitions import EGO
 from app.services.serologia_service import (
     OPCIONES_CUALITATIVAS, columnas_serologia, configuracion_serologia, normalizar_entrada, presentar_serologia,
 )
-from app.reports.presentation import es_vacio
+from app.reports.presentation import es_vacio, resumen_publicacion
 from app.services.coproparasitologia_service import configuracion_muestras, normalizar_muestras, presentar_muestras
 from app.services.curva_service import ZONA, construir_curva, rol_parametro_curva, validar_hora
 from app.services.grupo_sanguineo_service import (
     es_parametro_grupo_sanguineo, leer_entrada_grupo_sanguineo, normalizar_entrada_grupo_sanguineo,
 )
-from app.services.coagulacion_service import normalizar_unidad_coagulacion, unidad_coagulacion_editable
+from app.services.coagulacion_service import normalizar_unidad_captura, unidad_captura_editable
+
+EGO_QUIMICO_CODIGOS = frozenset(
+    parametro.codigo for parametro in EGO.parametros if parametro.grupo == "QUIMICO"
+)
 
 
 def formatear_decimal(val: Decimal | float | int | None) -> str | None:
@@ -51,12 +57,6 @@ def formatear_decimal(val: Decimal | float | int | None) -> str | None:
     if "." in texto:
         texto = texto.rstrip("0").rstrip(".")
     return texto if texto else "0"
-
-
-CODIGOS_EGO_QUIMICO = {
-    "PROTEINAS", "GLUCOSA", "CETONAS", "ESTERASA_LEUCOCITARIA",
-    "NITRITOS", "PIGMENTOS_BILIARES", "UROBILINOGENO", "SANGRE",
-}
 
 
 def _es_seleccion_simple(estudio_codigo: str, parametros: list[dict[str, Any]]) -> bool:
@@ -343,7 +343,9 @@ def obtener_parametros_alcance_orden(orden: Orden) -> dict[int, list[Parametro]]
     for oe in orden.estudios:
         ev = oe.estudio_version
         est = oe.estudio
-        todos_params = list(ev.parametros)
+        captura = (ev.configuracion_json or {}).get("captura", {})
+        parametros_observacion = set(captura.get("parametros_observacion", []))
+        todos_params = [p for p in ev.parametros if p.codigo not in parametros_observacion]
         if est.seleccion_parcial:
             grupos_pedidos = {g.grupo for g in oe.grupos}
             alcance[oe.id_orden_estudio] = [p for p in todos_params if p.grupo in grupos_pedidos]
@@ -360,13 +362,13 @@ def normalizar_unidades_override(orden: Orden, unidades: dict[str, Any] | None) 
         p.codigo
         for oe in orden.estudios
         for p in alcance[oe.id_orden_estudio]
-        if unidad_coagulacion_editable(oe.estudio.codigo, p)
+        if unidad_captura_editable(oe.estudio.codigo, p)
     }
     salida = {}
     for codigo, unidad in (unidades or {}).items():
         if codigo not in permitidos:
             raise ValidacionError(f"No se permite editar la unidad de '{codigo}' en esta orden.")
-        salida[codigo] = normalizar_unidad_coagulacion(unidad)
+        salida[codigo] = normalizar_unidad_captura(unidad)
     return salida
 
 
@@ -374,6 +376,14 @@ def texto_sin_limite(parametro: Parametro) -> bool:
     version = parametro.estudio_version
     captura = (version.configuracion_json or {}).get("captura", {}) if version else {}
     return parametro.tipo_campo == "TEXTO_LIBRE" and parametro.codigo in captura.get("textos_sin_limite", [])
+
+
+def es_seleccion_quimica_ego(parametro: Parametro) -> bool:
+    return (
+        parametro.tipo_campo == "SELECCION"
+        and parametro.grupo == "QUIMICO"
+        and parametro.codigo in EGO_QUIMICO_CODIGOS
+    )
 
 
 def normalizar_y_validar_valor_entrada(
@@ -422,7 +432,7 @@ def normalizar_y_validar_valor_entrada(
         return d, None
 
     elif tipo == "SELECCION":
-        if parametro.codigo in CODIGOS_EGO_QUIMICO:
+        if es_seleccion_quimica_ego(parametro):
             if len(val_str) > 500:
                 raise ValidacionError(f"El texto para {parametro.codigo} no puede exceder 500 caracteres.")
             return None, val_str
@@ -465,6 +475,7 @@ def evaluar_captura_orden(
     valores_simulados: dict[str, Any] | None = None,
     overrides_simulados: dict[str, Any] | None = None,
     unidades_simuladas: dict[str, str | None] | None = None,
+    id_edicion: int | None = None,
 ) -> dict[str, Any]:
     """
     Construye la forma común de respuesta ("captura") según §8.1.
@@ -483,11 +494,11 @@ def evaluar_captura_orden(
         filas_db = (
             session.query(ResultadoBorrador)
             .join(OrdenEstudio)
-            .filter(OrdenEstudio.id_orden == orden.id_orden, ResultadoBorrador.id_edicion.is_(None))
+            .filter(OrdenEstudio.id_orden == orden.id_orden, ResultadoBorrador.id_edicion == id_edicion)
             .all()
         )
     else:
-        filas_db = [rb for oe in orden.estudios for rb in oe.resultados if rb.id_edicion is None]
+        filas_db = [rb for oe in orden.estudios for rb in oe.resultados if rb.id_edicion == id_edicion]
 
     unidades_por_param_id = {rb.id_parametro: rb.unidad_override for rb in filas_db if rb.unidad_override is not None}
     overrides_por_param_id: dict[int, dict[str, Any]] = {}
@@ -545,6 +556,7 @@ def evaluar_captura_orden(
     pendientes_totales: list[str] = []
     sin_confirmar_totales: list[str] = []
     errores_totales: list[str] = []
+    errores_bloqueantes_totales: list[str] = []
     hay_resultados_utilizados = False
 
     for oe in orden.estudios:
@@ -617,6 +629,7 @@ def evaluar_captura_orden(
         for val_err in validaciones_estudio:
             if val_err["severidad"] == "ERROR":
                 errores_totales.append(val_err["mensaje"])
+                errores_bloqueantes_totales.append(val_err["mensaje"])
 
         # Agrupar parámetros por secciones (grupos)
         # Mantener orden de primera aparición del grupo según orden_visualizacion
@@ -685,7 +698,7 @@ def evaluar_captura_orden(
                 override_param = overrides_por_param_id[p.id_parametro]
 
             unidad_final = p.unidad_medida
-            unidad_editable = unidad_coagulacion_editable(est.codigo, p)
+            unidad_editable = unidad_captura_editable(est.codigo, p)
             unidad_modificada = False
             if unidad_editable:
                 unidad_override = unidades[p.codigo] if p.codigo in unidades else unidades_por_param_id.get(p.id_parametro)
@@ -765,6 +778,7 @@ def evaluar_captura_orden(
         listas_texto = (ev.configuracion_json or {}).get("captura", {}).get("listas_texto", [])
         secciones = [{"grupo": grp, "parametros": secciones_map[grp],
                       "formato": ("MUESTRAS_SERIADAS" if any(p["captura_muestras"] for p in secciones_map[grp])
+                                  else "PERFIL_TOXICOLOGICO" if est.codigo == "SEROLOGIA" and grp == "PERFIL_TOXICOLOGICO"
                                   else "LISTA_TEXTO" if grp in listas_texto
                                   else "SELECCION_SIMPLE" if _es_seleccion_simple(est.codigo, secciones_map[grp])
                                   else None),
@@ -777,6 +791,25 @@ def evaluar_captura_orden(
                         "unidad": False,
                         "referencia": False,
                         "bandera": False,
+                    }
+        elif est.codigo == "EGO":
+            columnas_por_grupo = {
+                "FISICO": {"unidad": False, "referencia": False, "bandera": False},
+                "QUIMICO": {"unidad": False, "referencia": False, "bandera": False},
+                "MICROSCOPICO": {"unidad": True, "referencia": False, "bandera": False},
+            }
+            for seccion in secciones:
+                if seccion["grupo"] in columnas_por_grupo:
+                    seccion["columnas"] = columnas_por_grupo[seccion["grupo"]]
+        elif est.codigo == "SEROLOGIA":
+            for seccion in secciones:
+                if seccion["grupo"] == "PERFIL_TOXICOLOGICO":
+                    seccion["columnas"] = {
+                        "unidad": False,
+                        "referencia": False,
+                        "bandera": False,
+                        "muestra": True,
+                        "metodo": True,
                     }
 
         curva = None
@@ -811,6 +844,9 @@ def evaluar_captura_orden(
 
     es_completo = (len(pendientes_totales) == 0 and len(sin_confirmar_totales) == 0 and len(errores_totales) == 0
                    and hay_resultados_utilizados)
+    publicacion = resumen_publicacion(estudios_resp)
+    publicacion["errores_bloqueantes"] = errores_bloqueantes_totales
+    publicacion["publicable"] = publicacion["publicable"] and not errores_bloqueantes_totales
 
     return {
         "orden": {
@@ -821,6 +857,7 @@ def evaluar_captura_orden(
             "edad_anios": orden.edad_anios,
             "edad_meses": orden.edad_meses,
             "observaciones": orden.observaciones,
+            "solo_lectura": False,
         },
         "estudios": estudios_resp,
         "completitud": {
@@ -829,6 +866,7 @@ def evaluar_captura_orden(
             "sin_confirmar": sin_confirmar_totales,
             "errores": errores_totales,
         },
+        "publicacion": publicacion,
     }
 
 
@@ -842,14 +880,22 @@ def guardar_resultados_orden(
     observaciones_orden: str | None = None,
     etiquetas_estudios: dict[str, str | None] | None = None,
     unidades_override: dict[str, str | None] | None = None,
+    id_edicion: int | None = None,
 ) -> dict[str, Any]:
     """
     Persiste los cambios parciales en `resultados_borrador`, recalcula todos los CALCULADO
     en el alcance, actualiza el estado de la orden y retorna la forma común (§8.2 / D3-08).
     """
     # 1. Precondiciones de escritura
-    if orden.bloqueada or orden.estado_trabajo == "PUBLICADA":
+    if id_edicion is None and (orden.bloqueada or orden.estado_trabajo == "PUBLICADA"):
         raise ConflictoError("La orden se encuentra bloqueada o publicada y no permite modificaciones.")
+
+    if id_edicion is not None and any((
+        observaciones_estudios is not None,
+        observaciones_orden is not None,
+        etiquetas_estudios is not None,
+    )):
+        raise ValidacionError("La edición de un informe no permite modificar los datos de la orden ni sus observaciones.")
 
     if len(valores_cambios) > 200:
         raise ValidacionError("Máximo 200 claves por petición.")
@@ -897,7 +943,7 @@ def guardar_resultados_orden(
             existente = db.query(ResultadoBorrador).filter(
                 ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
                 ResultadoBorrador.id_parametro == param.id_parametro,
-                ResultadoBorrador.id_edicion.is_(None),
+                ResultadoBorrador.id_edicion == id_edicion,
             ).first()
             previo = existente.valor_texto if existente else None
         v_num, v_txt = normalizar_y_validar_valor_entrada(param, val, valor_anterior=previo)
@@ -912,7 +958,7 @@ def guardar_resultados_orden(
             .filter(
                 ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
                 ResultadoBorrador.id_parametro == param.id_parametro,
-                ResultadoBorrador.id_edicion.is_(None),
+                ResultadoBorrador.id_edicion == id_edicion,
             )
             .first()
         )
@@ -941,7 +987,7 @@ def guardar_resultados_orden(
                 rb = ResultadoBorrador(
                     id_orden_estudio=oe.id_orden_estudio,
                     id_parametro=param.id_parametro,
-                    id_edicion=None,
+                    id_edicion=id_edicion,
                     valor_numerico=v_num,
                     valor_texto=v_txt,
                     es_calculado=False,
@@ -968,7 +1014,7 @@ def guardar_resultados_orden(
                 .filter(
                     ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
                     ResultadoBorrador.id_parametro == param.id_parametro,
-                    ResultadoBorrador.id_edicion.is_(None),
+                    ResultadoBorrador.id_edicion == id_edicion,
                 )
                 .first()
             )
@@ -997,7 +1043,7 @@ def guardar_resultados_orden(
                     rb = ResultadoBorrador(
                         id_orden_estudio=oe.id_orden_estudio,
                         id_parametro=param.id_parametro,
-                        id_edicion=None,
+                        id_edicion=id_edicion,
                         valor_numerico=None,
                         valor_texto=None,
                         es_calculado=(param.tipo_campo == "CALCULADO"),
@@ -1023,16 +1069,21 @@ def guardar_resultados_orden(
 
     for codigo, unidad in unidades.items():
         oe, parametro = mapa_codigo_alcance[codigo]
-        rb = db.query(ResultadoBorrador).filter(
-            ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
-            ResultadoBorrador.id_parametro == parametro.id_parametro,
-            ResultadoBorrador.id_edicion.is_(None),
-        ).first()
+        rb = (
+            db.query(ResultadoBorrador)
+            .filter(
+                ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
+                ResultadoBorrador.id_parametro == parametro.id_parametro,
+                ResultadoBorrador.id_edicion == id_edicion,
+            )
+            .first()
+        )
         if rb is None:
             if unidad is None:
                 continue
             rb = ResultadoBorrador(
                 id_orden_estudio=oe.id_orden_estudio, id_parametro=parametro.id_parametro,
+                id_edicion=id_edicion,
                 es_calculado=False, calculable=True, confirmado=False,
                 actualizado_por=usuario.id_usuario, actualizado_en=now,
             )
@@ -1042,6 +1093,7 @@ def guardar_resultados_orden(
         rb.actualizado_en = now
         if unidad is None and rb.valor_numerico is None and rb.valor_texto is None and not rb.ref_modificada:
             db.delete(rb)
+
     db.flush()
 
     # 3. Recalcular todos los CALCULADO del alcance de cada estudio (D3-08)
@@ -1049,16 +1101,15 @@ def guardar_resultados_orden(
         params_alcance = alcance_por_oe[oe.id_orden_estudio]
         no_calc_params, calc_params = orden_topologico_parametros(params_alcance)
 
-        # Cargar valores actuales de este estudio
         filas_actuales = (
             db.query(ResultadoBorrador)
             .filter(
                 ResultadoBorrador.id_orden_estudio == oe.id_orden_estudio,
-                ResultadoBorrador.id_edicion.is_(None),
+                ResultadoBorrador.id_edicion == id_edicion,
             )
             .all()
         )
-        mapa_filas = {f.id_parametro: f for f in filas_actuales}
+        mapa_filas = {fila.id_parametro: fila for fila in filas_actuales}
 
         ctx_calc: dict[str, Decimal | None] = {}
         for p in no_calc_params:
@@ -1075,7 +1126,6 @@ def guardar_resultados_orden(
             r_c = calcular(p.formula_expresion, ctx_calc, p.decimales)
             if faltan_entradas:
                 r_c = ResultadoCalculo(None, False, "faltan datos de entrada", "FALTA_ENTRADA")
-
             fila_calc = mapa_filas.get(p.id_parametro)
 
             if r_c.calculable and r_c.valor is not None:
@@ -1092,7 +1142,7 @@ def guardar_resultados_orden(
                     fila_calc = ResultadoBorrador(
                         id_orden_estudio=oe.id_orden_estudio,
                         id_parametro=p.id_parametro,
-                        id_edicion=None,
+                        id_edicion=id_edicion,
                         valor_numerico=r_c.valor,
                         valor_texto=None,
                         es_calculado=True,
@@ -1117,7 +1167,7 @@ def guardar_resultados_orden(
                     fila_calc = ResultadoBorrador(
                         id_orden_estudio=oe.id_orden_estudio,
                         id_parametro=p.id_parametro,
-                        id_edicion=None,
+                        id_edicion=id_edicion,
                         valor_numerico=None,
                         valor_texto=None,
                         es_calculado=True,
@@ -1137,17 +1187,18 @@ def guardar_resultados_orden(
     db.flush()
 
     # 4. Evaluar completitud y actualizar estado_trabajo de la orden
-    captura = evaluar_captura_orden(orden)
+    captura = evaluar_captura_orden(orden, id_edicion=id_edicion)
     nuevo_estado = "COMPLETO" if captura["completitud"]["completo"] else "INCOMPLETO"
 
-    if orden.estado_trabajo != nuevo_estado:
+    if id_edicion is None and orden.estado_trabajo != nuevo_estado:
         orden.estado_trabajo = nuevo_estado
+        captura["orden"]["estado_trabajo"] = nuevo_estado
         # D3-09: No modificar fila_version
 
     db.commit()
     db.refresh(orden)
 
-    return evaluar_captura_orden(orden)
+    return evaluar_captura_orden(orden, id_edicion=id_edicion)
 
 
 def confirmar_defectos_orden(

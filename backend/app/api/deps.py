@@ -20,6 +20,7 @@ from app.core.errors import (
     SesionExpiradaError,
 )
 from app.core.security import decode_access_token, TokenExpiredError, TokenInvalidError
+from app.core.roles import CLINICAL_ROLES, WORKING_ROLES, SUPERVISOR_ROLES, role_name
 from app.models.session import LogSeguridad, Sesion
 from app.models.user import Usuario
 from app.services.session_policy import validar_sesion_vigente
@@ -31,7 +32,6 @@ WHITELIST_CAMBIO_PASSWORD = (
     "/api/auth/logout",
     "/api/auth/heartbeat",
 )
-
 
 def obtener_ip_cliente(request: Request) -> str | None:
     """
@@ -118,7 +118,6 @@ def require_auth(
     now = ahora()
     ip_cliente = obtener_ip_cliente(request)
 
-    # Serialize protected requests with refresh and logout for this session.
     sesion = (
         db.query(Sesion)
         .filter(Sesion.id_sesion == session_id_str)
@@ -137,7 +136,6 @@ def require_auth(
             sesion.revocada_en = now
             db.commit()
         raise SesionExpiradaError("Usuario inactivo o no encontrado.")
-
     # Browser activity signals are recorded only by the heartbeat endpoint.
     path = request.url.path
 
@@ -166,6 +164,20 @@ def require_bioquimico(
 ) -> Usuario:
     """Garantiza que el usuario autenticado posea rol BIOQUIMICO."""
     rol_nombre = current_user.rol.nombre if current_user.rol else ""
-    if rol_nombre != "BIOQUIMICO":
+    if rol_nombre not in WORKING_ROLES:
         raise ProhibidoError("Acceso restringido: Se requieren privilegios de Bioquímico.")
+    if not current_user.escritura_habilitada:
+        raise ProhibidoError("La cuenta se encuentra habilitada únicamente para lectura clínica.")
+    return current_user
+
+
+def require_clinical(current_user: Usuario = Depends(require_auth)) -> Usuario:
+    if role_name(current_user) not in CLINICAL_ROLES:
+        raise ProhibidoError("Este rol sólo puede consultar informes oficiales vigentes.")
+    return current_user
+
+
+def require_supervisor(current_user: Usuario = Depends(require_auth)) -> Usuario:
+    if role_name(current_user) not in SUPERVISOR_ROLES:
+        raise ProhibidoError("Se requiere acceso de supervisión.")
     return current_user

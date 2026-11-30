@@ -62,7 +62,6 @@ export function MuestrasSeriadas({ parametro, valor, soloLectura, onChange, onKe
         <th scope="col">Hora</th>
         <th scope="col">Turno</th>
         <th scope="col">Resultado</th>
-        <th scope="col"><span className="lis-sr-only">Quitar</span></th>
       </tr></thead>
       <tbody>{muestras.map((muestra, indice) => <tr key={muestra.numero}>
         <th scope="row">{muestra.numero}.ª MUESTRA</th>
@@ -75,20 +74,24 @@ export function MuestrasSeriadas({ parametro, valor, soloLectura, onChange, onKe
         <td className="lis-sheet-entry"><select className="lis-captura-input"
           aria-label={`Turno de la ${muestra.numero}.ª muestra`} value={muestra.turno || ""} disabled={soloLectura}
           onChange={(evento) => cambiar(indice, "turno", evento.currentTarget.value)} onKeyDown={onKeyDown}>
-          <option value="">—</option>
+          <option value="">---</option>
           {TURNOS.map((turno) => <option key={turno} value={turno}>{turno}</option>)}
         </select></td>
         <td className="lis-sheet-entry"><div className="lis-sample-result">
           <EntradaResultadoTexto aria-label={`Resultado de la ${muestra.numero}.ª muestra`}
             placeholder={config.sugerencia} value={muestra.resultado || ""} disabled={soloLectura}
-            onValueChange={(nuevo) => cambiar(indice, "resultado", nuevo)} onKeyDown={onKeyDown} />
-          {!soloLectura && !muestra.resultado?.trim() && <button type="button" className="lis-sheet-icon-btn lis-sample-accept"
-            aria-label={`Aceptar sugerencia para la ${muestra.numero}.ª muestra`} title={`Usar: ${config.sugerencia}`}
-            onClick={() => cambiar(indice, "resultado", config.sugerencia)}><Icono nombre="correcto" size={16} /></button>}
+            onValueChange={(nuevo) => cambiar(indice, "resultado", nuevo)} onKeyDown={(evento) => {
+              if (!soloLectura && !muestra.resultado?.trim() && (evento.key === "Enter" || evento.key === " ")) {
+                evento.preventDefault();
+                cambiar(indice, "resultado", config.sugerencia);
+                return;
+              }
+              onKeyDown(evento);
+            }} />
+          {!soloLectura && indice >= config.muestras_iniciales && <button type="button"
+            className="lis-sheet-icon-btn lis-sample-remove" aria-label={`Eliminar la ${muestra.numero}.ª muestra`}
+            title="Eliminar esta muestra" onClick={() => quitar(indice)}><Icono nombre="eliminar" size={15} /></button>}
         </div></td>
-        <td>{!soloLectura && indice >= config.muestras_iniciales && <button type="button"
-          className="lis-sheet-icon-btn" aria-label={`Eliminar la ${muestra.numero}.ª muestra`}
-          title="Eliminar esta muestra" onClick={() => quitar(indice)}><Icono nombre="eliminar" size={15} /></button>}</td>
       </tr>)}</tbody>
     </table>
     {!soloLectura && <button type="button" className="lis-btn lis-btn-secondary lis-btn-sm lis-add-sample"

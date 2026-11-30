@@ -30,7 +30,7 @@ export function SeccionGrupoSanguineo({ seccion, valores, soloLectura, onChange,
               <select id={`input-${parametro.codigo}`} className="lis-captura-input"
                 aria-label={parametro.nombre} value={valor} disabled={soloLectura}
                 onChange={(event) => onChange(parametro.codigo, event.target.value)} onKeyDown={onKeyDown}>
-                <option value="">--</option>
+                <option value="">---</option>
                 {parametro.opciones?.map((opcion) => <option key={opcion} value={opcion}>{opcion}</option>)}
               </select>
             </td>

@@ -23,6 +23,7 @@ from app.api.deps import (
     obtener_ip_cliente,
     registrar_evento_seguridad,
     require_admin,
+    require_supervisor,
 )
 from app.core.clock import ahora
 from app.core.database import get_db
@@ -38,7 +39,9 @@ from app.core.security import (
 )
 from app.models.session import Sesion
 from app.models.user import Rol, Usuario
+from app.core.roles import ADMIN, BIOQUIMICO, JEFE_BIOQUIMICO, role_name
 from app.schemas.usuario import (
+    AccesoEscrituraUpdate,
     ResetPasswordResponse,
     UsuarioCreadoResponse,
     UsuarioCreate,
@@ -47,6 +50,11 @@ from app.schemas.usuario import (
 )
 
 router = APIRouter(prefix="/api/usuarios", tags=["Usuarios"])
+
+
+def _rechazar_mutacion_admin(usuario: Usuario) -> None:
+    if usuario.rol and usuario.rol.nombre == ADMIN:
+        raise ProhibidoError("Las cuentas ADMIN no pueden modificarse desde la gestión ordinaria de usuarios.")
 
 
 @router.get(
@@ -60,7 +68,7 @@ def listar_usuarios(
     rol: str | None = Query(default=None, description="Filtrar por nombre de rol"),
     q: str | None = Query(default=None, description="Buscar en usuario, nombres, apellidos y CI"),
     db: Session = Depends(get_db),
-    admin: Usuario = Depends(require_admin),
+    supervisor: Usuario = Depends(require_supervisor),
 ) -> list[UsuarioDetalleResponse]:
     query = db.query(Usuario).join(Rol)
 
@@ -115,7 +123,11 @@ def crear_usuario(
     # 2. Validar rol
     rol_db = db.query(Rol).filter(func.upper(Rol.nombre) == body.rol.strip().upper()).first()
     if not rol_db:
-        raise ValidacionError(f"El rol '{body.rol}' no existe. Roles permitidos: ADMIN, BIOQUIMICO.")
+        raise ValidacionError(
+            f"El rol '{body.rol}' no existe. Roles permitidos: ADMIN, BIOQUIMICO, JEFE_BIOQUIMICO, VISITANTE."
+        )
+    if rol_db.nombre == ADMIN:
+        raise ProhibidoError("Las cuentas ADMIN sólo se aprovisionan por el procedimiento técnico controlado.")
 
     # 3. Generar contraseña temporal de 14 caracteres (sin 0, O, 1, l, I)
     temp_password = generate_temporary_password(
@@ -192,6 +204,7 @@ def editar_usuario(
     usuario_db = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).first()
     if not usuario_db:
         raise NoEncontradoError(f"Usuario con ID {id_usuario} no encontrado.")
+    _rechazar_mutacion_admin(usuario_db)
 
     campos_cambiados: dict[str, Any] = {}
 
@@ -200,20 +213,11 @@ def editar_usuario(
         rol_nuevo = db.query(Rol).filter(func.upper(Rol.nombre) == body.rol.strip().upper()).first()
         if not rol_nuevo:
             raise ValidacionError(f"El rol '{body.rol}' no existe.")
+        if rol_nuevo.nombre == ADMIN:
+            raise ProhibidoError("No se puede asignar el rol ADMIN desde la gestión ordinaria de usuarios.")
 
         if admin.id_usuario == usuario_db.id_usuario and rol_nuevo.id_rol != usuario_db.id_rol:
             raise ProhibidoError("Un administrador no puede modificarse su propio rol.")
-
-        # Validar no dejar el sistema sin ADMIN activo (§6.3)
-        if usuario_db.rol.nombre == "ADMIN" and rol_nuevo.nombre != "ADMIN":
-            otros_admin = (
-                db.query(Usuario)
-                .join(Rol)
-                .filter(Rol.nombre == "ADMIN", Usuario.activo == True, Usuario.id_usuario != id_usuario)
-                .count()
-            )
-            if otros_admin < 1:
-                raise ProhibidoError("El sistema no puede quedar sin al menos un administrador activo.")
 
         if usuario_db.id_rol != rol_nuevo.id_rol:
             usuario_db.id_rol = rol_nuevo.id_rol
@@ -282,21 +286,11 @@ def desactivar_usuario(
     usuario_db = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).first()
     if not usuario_db:
         raise NoEncontradoError(f"Usuario con ID {id_usuario} no encontrado.")
+    _rechazar_mutacion_admin(usuario_db)
 
     # 1. No auto-desactivarse (§6.3)
     if admin.id_usuario == usuario_db.id_usuario:
         raise ProhibidoError("Un administrador no puede desactivarse a sí mismo.")
-
-    # 2. No dejar el sistema sin ADMIN activo (§6.3)
-    if usuario_db.rol.nombre == "ADMIN":
-        otros_admin = (
-            db.query(Usuario)
-            .join(Rol)
-            .filter(Rol.nombre == "ADMIN", Usuario.activo == True, Usuario.id_usuario != id_usuario)
-            .count()
-        )
-        if otros_admin < 1:
-            raise ProhibidoError("El sistema no puede quedar sin al menos un administrador activo.")
 
     now = ahora()
     usuario_db.activo = False
@@ -334,6 +328,7 @@ def reactivar_usuario(
     usuario_db = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).first()
     if not usuario_db:
         raise NoEncontradoError(f"Usuario con ID {id_usuario} no encontrado.")
+    _rechazar_mutacion_admin(usuario_db)
 
     usuario_db.activo = True
     usuario_db.intentos_fallidos = 0
@@ -367,6 +362,7 @@ def reset_password(
     usuario_db = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).first()
     if not usuario_db:
         raise NoEncontradoError(f"Usuario con ID {id_usuario} no encontrado.")
+    _rechazar_mutacion_admin(usuario_db)
 
     # Generar nueva contraseña temporal de 14 caracteres sin ambiguos (§5)
     temp_password = generate_temporary_password(
@@ -398,3 +394,45 @@ def reset_password(
     db.commit()
 
     return ResetPasswordResponse(password_temporal=temp_password)
+
+
+@router.put(
+    "/{id_usuario}/acceso-escritura",
+    response_model=UsuarioDetalleResponse,
+    summary="Habilitar o suspender escritura clínica",
+    description="Mantiene la cuenta activa y aplica modo de solo lectura a un usuario BIOQUIMICO.",
+)
+def cambiar_acceso_escritura(
+    id_usuario: int,
+    body: AccesoEscrituraUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    supervisor: Usuario = Depends(require_supervisor),
+) -> UsuarioDetalleResponse:
+    objetivo = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).with_for_update().first()
+    if not objetivo:
+        raise NoEncontradoError(f"Usuario con ID {id_usuario} no encontrado.")
+    if not objetivo.rol or objetivo.rol.nombre != BIOQUIMICO:
+        raise ProhibidoError("El modo de solo lectura supervisado sólo puede aplicarse a usuarios BIOQUIMICO.")
+    if not objetivo.activo:
+        raise ConflictoError("No se puede cambiar la escritura de una cuenta inactiva.")
+
+    motivo = body.motivo.strip()
+    if objetivo.escritura_habilitada != body.habilitada:
+        objetivo.escritura_habilitada = body.habilitada
+        registrar_evento_seguridad(
+            db=db,
+            accion="SUPERVISION_CLINICA" if role_name(supervisor) == JEFE_BIOQUIMICO else "USUARIO_EDITADO",
+            id_usuario=supervisor.id_usuario,
+            id_objetivo=objetivo.id_usuario,
+            ip=obtener_ip_cliente(request),
+            detalle={
+                "tipo": "ACCESO_ESCRITURA",
+                "escritura_habilitada": body.habilitada,
+                "motivo": motivo,
+            },
+        )
+        db.commit()
+        db.refresh(objetivo)
+
+    return UsuarioDetalleResponse.model_validate(objetivo)

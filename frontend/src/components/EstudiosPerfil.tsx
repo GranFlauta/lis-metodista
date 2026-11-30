@@ -23,6 +23,11 @@ export function resumenEstudiosPerfil(items: PerfilEstudioItem[], catalogo: Estu
   }).join(" · ");
 }
 
+export function nombrePerfilVisible(nombre: string): string {
+  const visible = nombre.replace(/^perfil(?:\s*[:\-–]\s*|\s+)/i, "").trim();
+  return visible || nombre.trim();
+}
+
 export function EstudiosPerfil({ items, catalogo }: { items: PerfilEstudioItem[]; catalogo: EstudioCatalogo[] }) {
   return <div className="lis-table-responsive lis-profile-contents"><table className="lis-table lis-table-dense" aria-label="Estudios incluidos">
     <thead><tr><th scope="col">Estudio</th><th scope="col">Grupos</th></tr></thead>
@@ -30,12 +35,15 @@ export function EstudiosPerfil({ items, catalogo }: { items: PerfilEstudioItem[]
       const estudio = catalogo.find((candidate) => candidate.codigo === item.codigo);
       const grupos = estudio?.grupos?.filter((grupo) => !item.grupos?.length || item.grupos.includes(grupo.codigo)) || [];
       const campos = grupos.length ? grupos.flatMap((grupo) => grupo.parametros) : estudio?.parametros || [];
+      const resumenContenido = grupos.length
+        ? `${grupos.length} ${grupos.length === 1 ? "subestudio" : "subestudios"} · ${campos.length} ${campos.length === 1 ? "campo" : "campos"}`
+        : `${campos.length} ${campos.length === 1 ? "campo" : "campos"}`;
       return <tr key={item.codigo}>
-        <td>{estudio?.nombre || item.codigo}</td>
+        <td><span className="lis-catalog-study-color-name" data-study-code={item.codigo}>{estudio?.nombre || item.codigo}</span></td>
         <td><details className="lis-catalog-study-fields">
-          <summary>{item.grupos?.length ? item.grupos.map(etiquetaGrupo).join(" · ") : `Ver campos (${campos.length})`}</summary>
+          <summary>{resumenContenido}</summary>
           {grupos.length ? <div className="lis-catalog-groups">{grupos.map((grupo) => <details key={grupo.codigo}>
-            <summary>{etiquetaGrupo(grupo.codigo)}</summary>
+            <summary>{etiquetaGrupo(grupo.codigo)} · {grupo.parametros.length} campos</summary>
             <ul>{grupo.parametros.map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}</ul>
           </details>)}</div> : <ul className="lis-catalog-field-list">{campos.map((parametro) => <li key={parametro.codigo}>{parametro.nombre}</li>)}</ul>}
         </details></td>

@@ -1,22 +1,34 @@
-"""Unidades editables de coagulación; los valores y referencias no se convierten."""
+"""Unidades editables de captura; los valores y referencias no se convierten."""
 from app.core.errors import ValidacionError
 from app.reports.presentation import es_vacio
 
 
-def unidad_coagulacion_editable(estudio_codigo, parametro) -> bool:
+def unidad_captura_editable(estudio_codigo, parametro) -> bool:
     return (
-        estudio_codigo == "COAGULOGRAMA"
-        and parametro.grupo == "COAGULACION"
-        and parametro.tipo_campo == "NUMERICO"
+        (
+            estudio_codigo == "COAGULOGRAMA"
+            and parametro.grupo == "COAGULACION"
+            and parametro.tipo_campo == "NUMERICO"
+        )
+        or (
+            estudio_codigo == "EGO"
+            and parametro.grupo == "MICROSCOPICO"
+            and parametro.tipo_campo != "CALCULADO"
+        )
+        or (
+            estudio_codigo == "PROTEINOGRAMA"
+            and parametro.unidad_medida is not None
+            and parametro.tipo_campo in ("NUMERICO", "CALCULADO")
+        )
     )
 
 
-def normalizar_unidad_coagulacion(valor) -> str | None:
+def normalizar_unidad_captura(valor) -> str | None:
     if valor is None:
-        return None  # Restablece la unidad del catálogo, incluido INR sin unidad.
+        return None
     if not isinstance(valor, str):
-        raise ValidacionError("La unidad de coagulación debe ser texto.")
+        raise ValidacionError("La unidad debe ser texto.")
     unidad = valor.strip()
     if len(unidad) > 30:
-        raise ValidacionError("La unidad de coagulación no puede exceder 30 caracteres.")
+        raise ValidacionError("La unidad no puede exceder 30 caracteres.")
     return "" if es_vacio(unidad) else unidad

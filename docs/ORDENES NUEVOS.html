@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Asignar Estudios - LABMET</title>
+    <style>
+        :root {
+            /* Colores de Estudios */
+            --c-hemograma: #3b82f6;      
+            --c-coagulograma: #ef4444;   
+            --c-quimica: #f97316;        
+            --c-electrolitos: #06b6d4;   
+            --c-perfil-lipidico: #8b4513;
+            --c-hepatograma: #8b5cf6;    
+            --c-proteinograma: #3b82f6;  
+            --c-ego: #eab308;            
+            --c-perfil-cardiaco: #ef4444;
+            --c-perfil-pancreatico: #f97316; 
+            --c-parasitologia: #84cc16;  
+            --c-curva-tolerancia: #06b6d4; 
+            --c-serologia: #22c55e;      
+            --c-inmuno: #ec4899; 
+
+            /* Colores de Perfiles */
+            --c-perfil-rapido: #ef4444; 
+            --c-perfil-custom: #3b82f6; 
+
+            /* Variables Tema Claro */
+            --bg-body: #f1f5f9;
+            --bg-panel: #ffffff;
+            --bg-card: #ffffff;
+            --bg-sidebar: #ffffff;
+            --text-main: #1e293b;
+            --text-muted: #64748b;
+            --border-normal: #cbd5e1;
+            
+            /* Fondos de cabecera rojo tenue */
+            --bg-header: #fef2f2; 
+            --text-header: #b91c1c;
+
+            --btn-bg: #ffffff;
+            --btn-text: #1e293b;
+            --btn-border: #cbd5e1;
+        }
+
+        body.dark-mode {
+            --bg-body: #09090b;
+            --bg-panel: #18181b;
+            --bg-card: #27272a;
+            --bg-sidebar: #09090b;
+            --text-main: #fafafa;
+            --text-muted: #a1a1aa;
+            --border-normal: #3f3f46;
+            
+            --bg-header: #271115; 
+            --text-header: #fca5a5;
+            
+            --btn-bg: #27272a;
+            --btn-text: #fafafa;
+            --btn-border: #3f3f46;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-body);
+            color: var(--text-main);
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+            transition: background-color 0.3s ease;
+        }
+
+        /* === SIDEBAR === */
+        .sidebar {
+            width: 240px;
+            background-color: var(--bg-sidebar);
+            border-right: 1px solid var(--border-normal);
+            display: flex;
+            flex-direction: column;
+            padding: 20px 0;
+            flex-shrink: 0;
+        }
+
+        .logo-area {
+            padding: 0 20px 20px 20px;
+            border-bottom: 1px solid var(--border-normal);
+            margin-bottom: 20px;
+        }
+        .logo-text { font-size: 18px; font-weight: 800; color: #dc2626; line-height: 1.1; }
+        .logo-sub { font-size: 11px; font-weight: 600; color: var(--text-muted); letter-spacing: 1px;}
+
+        .nav-menu { display: flex; flex-direction: column; gap: 5px; padding: 0 10px; }
+        
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 15px;
+            border-radius: 4px;
+            color: var(--text-main);
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 600;
+            transition: background 0.2s;
+        }
+        .nav-item:hover { background-color: var(--bg-card); }
+        .nav-item.active {
+            background-color: #fee2e2;
+            color: #ef4444;
+            border-right: 4px solid #ef4444;
+        }
+        body.dark-mode .nav-item.active {
+            background-color: #3f1d24;
+            color: #fca5a5;
+        }
+
+        .nav-item .badge {
+            margin-left: auto;
+            background-color: #3f3f46;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 12px;
+        }
+
+        .sidebar-footer {
+            margin-top: auto;
+            padding: 15px 20px;
+            border-top: 1px solid var(--border-normal);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .user-info { display: flex; flex-direction: column; }
+        .user-name { font-size: 14px; font-weight: 700; }
+        .user-role { font-size: 12px; color: #ef4444; font-weight: 600; }
+
+        /* === MAIN CONTENT === */
+        .main-content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            background-color: var(--bg-body);
+        }
+
+        /* === TOP BAR === */
+        .top-bar {
+            background-color: var(--bg-panel);
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border-normal);
+        }
+
+        .top-bar-left { display: flex; align-items: center; gap: 20px; }
+
+        .btn-back {
+            background-color: #ef4444;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            font-weight: 800;
+            font-size: 14px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            text-transform: uppercase;
+        }
+        .btn-back:hover { background-color: #dc2626; }
+
+        .page-title { font-weight: 800; font-size: 22px; }
+
+        .btn-toggle {
+            background-color: var(--btn-bg);
+            color: var(--btn-text);
+            border: 1px solid var(--btn-border);
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* === CONTENT CONTAINER === */
+        .content-container {
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            width: 100%;
+            max-width: 1500px;
+            margin: 0 auto;
+        }
+
+        /* === BLOQUES CON VIÑETA Y HEADER === */
+        .content-block {
+            background-color: var(--bg-panel);
+            border: 1px solid var(--border-normal);
+            border-radius: 4px;
+            border-left: 5px solid #ef4444; /* Viñeta principal */
+            overflow: hidden; 
+        }
+
+        .block-header {
+            background-color: var(--bg-header);
+            padding: 12px 20px;
+            border-bottom: 1px solid var(--border-normal);
+        }
+
+        .block-title {
+            font-size: 16px;
+            font-weight: 800;
+            color: var(--text-header);
+            text-transform: uppercase;
+        }
+
+        /* === SECCIÓN DATOS DE LA ORDEN === */
+        .order-row {
+            display: grid;
+            grid-template-columns: 2fr 1fr 1fr;
+            gap: 20px;
+            padding: 20px;
+        }
+
+        .input-group { display: flex; flex-direction: column; gap: 6px; }
+        .input-group label {
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+        }
+        .input-group input {
+            padding: 10px 14px;
+            border: 1px solid var(--border-normal);
+            border-radius: 4px;
+            background-color: var(--bg-card);
+            color: var(--text-main);
+            font-size: 15px;
+            outline: none;
+        }
+        .input-group input:focus { border-color: #ef4444; }
+        
+        .patient-search-wrapper { display: flex; gap: 10px; }
+        .patient-search-wrapper input { flex: 1; }
+        
+        .btn-create-patient {
+            background-color: transparent;
+            border: 1px solid #ef4444;
+            color: #ef4444;
+            padding: 0 16px;
+            border-radius: 4px;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .btn-create-patient:hover { background-color: #ef4444; color: white; }
+
+        /* === SECCIÓN ASIGNAR ESTUDIOS === */
+        .selection-panel { padding: 20px; }
+
+        /* Sub-secciones (Perfiles Rápidos / Estudios) */
+        .sub-section {
+            border: 1px solid var(--border-normal);
+            border-left: 4px solid #ef4444; /* Viñeta interna */
+            border-radius: 4px;
+            margin-bottom: 25px;
+            overflow: hidden;
+        }
+        
+        .sub-section-header {
+            background-color: var(--bg-header); /* Fondo rojo tenue */
+            padding: 10px 15px;
+            border-bottom: 1px solid var(--border-normal);
+        }
+
+        .sub-section-title {
+            font-size: 14px;
+            font-weight: 800;
+            color: var(--text-header);
+            text-transform: uppercase;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* Perfiles Grid */
+        .profiles-grid {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            padding: 15px;
+        }
+
+        .profile-card {
+            flex: 1;
+            min-width: 300px;
+            padding: 15px;
+            border: 1px solid var(--border-normal);
+            border-radius: 4px;
+            background-color: var(--bg-card);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            border-left: 4px solid var(--c-perfil-rapido);
+        }
+        .profile-card.custom { border-left: 4px solid var(--c-perfil-custom); }
+
+        .profile-card .p-name { font-weight: 800; font-size: 15px; }
+        
+        /* Ticker para perfiles */
+        .p-ticker-container {
+            width: 100%;
+            overflow: hidden;
+            white-space: nowrap;
+            mask-image: linear-gradient(to right, transparent, black 5%, black 95%, transparent);
+            -webkit-mask-image: linear-gradient(to right, transparent, black 5%, black 95%, transparent);
+        }
+        .p-ticker-text {
+            display: inline-block;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-muted);
+            padding-left: 100%;
+            animation: ticker 20s linear infinite;
+        }
+
+        @keyframes ticker {
+            0% { transform: translateX(0); }
+            100% { transform: translateX(-100%); }
+        }
+
+        .profile-card:hover .p-ticker-text { animation-play-state: paused; }
+
+        .profile-card:hover {
+            background-color: color-mix(in srgb, var(--c-perfil-rapido) 5%, var(--bg-card));
+            border-color: var(--c-perfil-rapido);
+            box-shadow: 0 0 0 1px var(--c-perfil-rapido);
+        }
+        .profile-card.custom:hover {
+            background-color: color-mix(in srgb, var(--c-perfil-custom) 5%, var(--bg-card));
+            border-color: var(--c-perfil-custom);
+            box-shadow: 0 0 0 1px var(--c-perfil-custom);
+        }
+
+        /* Estudios Grid */
+        .studies-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 15px;
+            padding: 15px;
+        }
+
+        .estudio-card {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 15px;
+            border-radius: 4px;
+            background-color: var(--bg-card);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            border: 1px solid color-mix(in srgb, var(--color-estudio) 30%, var(--border-normal));
+        }
+
+        .estudio-info {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            width: 100%;
+            overflow: hidden;
+        }
+
+        .color-square {
+            width: 14px;
+            height: 14px;
+            border-radius: 2px;
+            background-color: var(--color-estudio);
+            flex-shrink: 0;
+            margin-top: 2px;
+        }
+
+        .estudio-textos {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            overflow: hidden;
+        }
+
+        .estudio-nombre {
+            font-weight: 800;
+            font-size: 15px; /* Letra más grande */
+            color: var(--text-main);
+            margin-bottom: 4px;
+        }
+
+        .ticker-container {
+            width: 100%;
+            overflow: hidden;
+            white-space: nowrap;
+            mask-image: linear-gradient(to right, transparent, black 5%, black 95%, transparent);
+            -webkit-mask-image: linear-gradient(to right, transparent, black 5%, black 95%, transparent);
+        }
+
+        .ticker-text {
+            display: inline-block;
+            font-size: 13px; /* Letra más grande */
+            font-weight: 600;
+            color: color-mix(in srgb, var(--color-estudio) 85%, black);
+            padding-left: 100%;
+            animation: ticker 20s linear infinite;
+        }
+        body.dark-mode .ticker-text { color: color-mix(in srgb, var(--color-estudio) 80%, white); }
+        .card-ego .ticker-text { color: #a16207; }
+
+        .estudio-card:hover .ticker-text { animation-play-state: paused; }
+
+        .estudio-card input[type="checkbox"] {
+            appearance: none;
+            -webkit-appearance: none;
+            width: 22px;
+            height: 22px;
+            border: 2px solid var(--border-normal);
+            border-radius: 4px;
+            cursor: pointer;
+            position: relative;
+            flex-shrink: 0;
+            background-color: var(--bg-card);
+        }
+
+        .estudio-card:hover {
+            border-color: var(--color-estudio);
+            background-color: color-mix(in srgb, var(--color-estudio) 4%, var(--bg-card));
+            transform: translateY(-2px);
+            box-shadow: 0 4px 10px rgba(0,0,0,0.05);
+        }
+
+        .estudio-card:has(input:checked) {
+            border-color: var(--color-estudio);
+            border-width: 2px;
+            background-color: color-mix(in srgb, var(--color-estudio) 8%, var(--bg-card));
+            box-shadow: 0 0 0 1px var(--color-estudio);
+        }
+
+        .estudio-card:has(input:checked) input[type="checkbox"] {
+            background-color: var(--color-estudio);
+            border-color: var(--color-estudio);
+        }
+
+        .estudio-card:has(input:checked) input[type="checkbox"]::after {
+            content: '';
+            position: absolute;
+            top: 3px;
+            left: 7px;
+            width: 5px;
+            height: 11px;
+            border: solid white;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+        }
+
+        /* Asignación de colores */
+        .card-hemograma { --color-estudio: var(--c-hemograma); }
+        .card-coagulograma { --color-estudio: var(--c-coagulograma); }
+        .card-quimica { --color-estudio: var(--c-quimica); }
+        .card-electrolitos { --color-estudio: var(--c-electrolitos); }
+        .card-perfil-lipidico { --color-estudio: var(--c-perfil-lipidico); }
+        .card-hepatograma { --color-estudio: var(--c-hepatograma); }
+        .card-proteinograma { --color-estudio: var(--c-proteinograma); }
+        .card-ego { --color-estudio: var(--c-ego); }
+        .card-perfil-cardiaco { --color-estudio: var(--c-perfil-cardiaco); }
+        .card-perfil-pancreatico { --color-estudio: var(--c-perfil-pancreatico); }
+        .card-parasitologia { --color-estudio: var(--c-parasitologia); }
+        .card-curva-tolerancia { --color-estudio: var(--c-curva-tolerancia); }
+        .card-serologia { --color-estudio: var(--c-serologia); }
+        .card-inmuno { --color-estudio: var(--c-inmuno); }
+
+        /* Botón continuar */
+        .footer-actions {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 20px;
+            padding-top: 20px;
+            border-top: 1px solid var(--border-normal);
+        }
+
+        .btn-continue {
+            background-color: #ef4444;
+            color: white;
+            border: none;
+            padding: 14px 28px;
+            border-radius: 4px;
+            font-weight: 800;
+            font-size: 15px;
+            cursor: pointer;
+            text-transform: uppercase;
+        }
+        .btn-continue:hover { background-color: #dc2626; }
+
+    </style>
+</head>
+<body>
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+        <div class="logo-area">
+            <div class="logo-text">LABMET</div>
+            <div class="logo-sub">LABORATORIO CLÍNICO</div>
+        </div>
+        <nav class="nav-menu">
+            <a href="#" class="nav-item">Inicio</a>
+            <a href="#" class="nav-item active">Nueva Orden</a>
+            <a href="#" class="nav-item">Pacientes</a>
+            <a href="#" class="nav-item">Pendientes <span class="badge">5</span></a>
+            <a href="#" class="nav-item">Informes</a>
+            <a href="#" class="nav-item">Papelera</a>
+        </nav>
+        <div class="sidebar-footer">
+            <div class="user-info">
+                <span class="user-name">FABIANA QUISBERT</span>
+                <span class="user-role">BIOQUÍMICO</span>
+            </div>
+        </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+        
+        <!-- TOP BAR -->
+        <header class="top-bar">
+            <div class="top-bar-left">
+                <button class="btn-back">← ATRÁS</button>
+                <span class="page-title">NUEVA ORDEN</span>
+            </div>
+            <button class="btn-toggle" onclick="document.body.classList.toggle('dark-mode')">
+                🌙 Modo oscuro
+            </button>
+        </header>
+
+        <!-- CONTENT -->
+        <div class="content-container">
+            
+            <!-- BLOQUE 1: DATOS DE LA ORDEN -->
+            <div class="content-block">
+                <div class="block-header">
+                    <span class="block-title">DATOS DE LA ORDEN</span>
+                </div>
+                <div class="order-row">
+                    <div class="input-group">
+                        <label>PACIENTE</label>
+                        <div class="patient-search-wrapper">
+                            <input type="text" placeholder="Buscar por CI o apellidos...">
+                            <button class="btn-create-patient">+ CREAR</button>
+                        </div>
+                    </div>
+                    <div class="input-group">
+                        <label>MÉDICO SOLICITANTE</label>
+                        <input type="text" placeholder="Ej. Dr. Mario Torres">
+                    </div>
+                    <div class="input-group">
+                        <label>PIEZA / UBICACIÓN</label>
+                        <input type="text" placeholder="Ej. Sala 2, Cama 4">
+                    </div>
+                </div>
+            </div>
+
+            <!-- BLOQUE 2: ASIGNAR ESTUDIOS -->
+            <div class="content-block">
+                <div class="block-header">
+                    <span class="block-title">ASIGNAR ESTUDIOS</span>
+                </div>
+                <div class="selection-panel">
+                    
+                    <!-- SUB-SECCIÓN: PERFILES RÁPIDOS -->
+                    <div class="sub-section">
+                        <div class="sub-section-header">
+                            <span class="sub-section-title">PERFILES RÁPIDOS</span>
+                        </div>
+                        <div class="profiles-grid">
+                            <div class="profile-card">
+                                <span class="p-name">HC-QMC-SEROL-EGO</span>
+                                <div class="p-ticker-container">
+                                    <span class="p-ticker-text">Hemograma • Coagulograma • Química Sanguínea • Electrolitos • Hepatograma • Perfil Lipídico • Inmunoserología • EGO</span>
+                                </div>
+                            </div>
+                            <div class="profile-card">
+                                <span class="p-name">HC-QMC-SERO-PROT</span>
+                                <div class="p-ticker-container">
+                                    <span class="p-ticker-text">Hemograma • Coagulograma • Química Sanguínea • Electrolitos • Hepatograma • Proteinograma • Inmunoserología</span>
+                                </div>
+                            </div>
+                            <div class="profile-card custom">
+                                <span class="p-name">FABIA</span>
+                                <div class="p-ticker-container">
+                                    <span class="p-ticker-text">Perfil Pancreático • Perfil Cardíaco</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- SUB-SECCIÓN: ESTUDIOS INDIVIDUALES -->
+                    <div class="sub-section" style="margin-bottom: 0;">
+                        <div class="sub-section-header">
+                            <span class="sub-section-title">ESTUDIOS</span>
+                        </div>
+                        <div class="studies-grid">
+                            
+                            <label class="estudio-card card-hemograma">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">HEMOGRAMA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Glóbulos Blancos • Hematocrito • Glóbulos Rojos • Hemoglobina • V.E.S. • Plaquetas</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-coagulograma">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">COAGULOGRAMA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">T. coagulación • T. sangría • T. Protrombina • Actividad • INR • TPTA</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-quimica">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">QUÍMICA SANGUÍNEA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Glicemia • Creatinina • Urea • NUS • Ácido úrico • HbA1c • Alcoholemia</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-electrolitos">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">ELECTROLITOS</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Sodio • Potasio • Cloro • Calcio • Magnesio • Fósforo</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-perfil-lipidico">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">PERFIL LIPÍDICO</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Colesterol • Triglicéridos • HDL-COL • LDL-COL • VLDL-COL</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-hepatograma">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">HEPATOGRAMA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Bilirrubina Total • Bilirrubina Directa • GOT / AST • GPT / ALT • F. Alcalina</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-proteinograma">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">PROTEINOGRAMA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Proteínas Totales • Albúmina • Globulina • Relación A/G</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-ego">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">EGO</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Cantidad • Color • Aspecto • Densidad • pH • Proteínas • Glucosa • Cetonas</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-perfil-cardiaco">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">PERFIL CARDÍACO</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Troponina • CPK • CK-MB • LDH</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-perfil-pancreatico">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">PERFIL PANCREÁTICO</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Lipasa sérica • Amilasa sérica</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-parasitologia">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">PARASITOLOGÍA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Moco Fecal • COPROPARASITOLOGICO • HELICOBACTER PYLORI • SANGRE OCULTA</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-curva-tolerancia">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">CURVA DE TOLERANCIA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Glucosa • Basa • 1era toma • 2da toma • 3ra toma • 4ta toma</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-serologia">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">SEROLOGÍA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Anfetaminas • Benzodiacepinas • Cocaína • Metanfetamina • Marihuana</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                            <label class="estudio-card card-inmuno">
+                                <div class="estudio-info">
+                                    <div class="color-square"></div>
+                                    <div class="estudio-textos">
+                                        <span class="estudio-nombre">INMUNOSEROLOGÍA</span>
+                                        <div class="ticker-container">
+                                            <span class="ticker-text">Hepatitis A • Hepatitis B • Hepatitis C • HCG • VIH • SARS COV2</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <input type="checkbox">
+                            </label>
+
+                        </div>
+                    </div>
+
+                    <div class="footer-actions">
+                        <button class="btn-continue">CONTINUAR A CONFIRMACIÓN →</button>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+    </main>
+
+</body>
+</html>

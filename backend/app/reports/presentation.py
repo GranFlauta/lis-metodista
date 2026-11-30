@@ -60,6 +60,17 @@ def formatear_numero_informe(valor: str, separador_decimal: str) -> str:
     return entero + (separador_decimal + fraccion if punto else "")
 
 
+def etiqueta_opcion_quimica_ego(valor: str) -> str:
+    cuantitativa = re.fullmatch(r"(\+{1,4})\s+(\d+(?:[.,]\d+)?)\s+(.+)", valor)
+    if cuantitativa:
+        cruces, numero, unidad = cuantitativa.groups()
+        return f"{numero} {unidad} ({cruces})"
+    trazas = re.fullmatch(r"Trazas\s+\((.+)\)", valor, re.IGNORECASE)
+    if trazas:
+        return f"{trazas.group(1)} (Trazas)"
+    return valor
+
+
 def estudios_para_informe(estudios: list[dict]) -> list[dict]:
     salida = []
     for original in estudios:
@@ -107,3 +118,26 @@ def estudios_para_informe(estudios: list[dict]) -> list[dict]:
             estudio["secciones"] = secciones
             salida.append(estudio)
     return salida
+
+
+def resumen_publicacion(estudios: list[dict]) -> dict:
+    """Resume la proyeccion oficial sin convertir la completitud en un bloqueo."""
+    proyectados = estudios_para_informe(estudios)
+    ids_incluidos = {estudio.get("id_orden_estudio") for estudio in proyectados}
+    codigos_incluidos = [str(estudio.get("codigo")) for estudio in proyectados]
+    codigos_omitidos = [
+        str(estudio.get("codigo"))
+        for estudio in estudios
+        if estudio.get("id_orden_estudio") not in ids_incluidos
+    ]
+    resultados_incluidos = sum(
+        len(seccion.get("parametros") or [])
+        for estudio in proyectados
+        for seccion in estudio.get("secciones") or []
+    )
+    return {
+        "publicable": bool(proyectados),
+        "resultados_incluidos": resultados_incluidos,
+        "estudios_incluidos": codigos_incluidos,
+        "estudios_omitidos": codigos_omitidos,
+    }

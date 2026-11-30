@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import os
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.test_safety import validate_test_environment
+
+
+def docs_enabled_for_mode(enable_docs: bool, modo_produccion: bool) -> bool:
+    return enable_docs or not modo_produccion
 
 
 class Settings(BaseSettings):
@@ -33,5 +40,12 @@ class Settings(BaseSettings):
             raise ValueError("COOKIE_SECURE debe ser true cuando MODO_PRODUCCION=true.")
         return self
 
-settings = Settings()  # type: ignore[call-arg]
+if os.environ.get("LIS_ENV") == "test":
+    bootstrap = os.environ.get("LIS_TEST_BOOTSTRAP") == "1"
+    validate_test_environment(os.environ, administrative=bootstrap)
+    if bootstrap and os.environ.get("DATABASE_URL") != os.environ.get("TEST_ADMIN_DATABASE_URL"):
+        raise ValueError("La migración test requiere su conexión administrativa validada.")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+else:
+    settings = Settings()  # type: ignore[call-arg]
 

@@ -10,164 +10,39 @@
  */
 
 import { apiClient } from "./client";
+import type { CapturaOrdenResponse } from "./generated/captura";
 
-export interface CapturaOrdenInfo {
-  id: number;
-  estado_trabajo: "INCOMPLETO" | "COMPLETO" | "PUBLICADA";
-  bloqueada: boolean;
-  paciente: {
-    id: number;
-    sexo: string;
-  };
-  edad_anios: number | null;
-  edad_meses: number | null;
-  observaciones?: string | null;
-}
-
-export interface RangoReferenciaInfo {
-  texto: string | null;
-  inferior: string | null;
-  superior: string | null;
-  modificada?: boolean;
-}
+export type {
+  CapturaOrdenInfo,
+  CapturaOrdenResponse,
+  ColumnasSeccionCaptura,
+  CompletitudCaptura,
+  ConfigCapturaMuestras,
+  ConfigCapturaSerologia,
+  CurvaToleranciaCaptura,
+  CurvaToleranciaConfiguracion,
+  CurvaToleranciaFila,
+  CurvaToleranciaFilaDefinicion,
+  EntradaSerologia,
+  EstudioCaptura,
+  MuestraSeriada,
+  PacienteCapturaInfo,
+  ParametroCaptura,
+  PresentacionMuestrasSeriadas,
+  PresentacionSerologia,
+  PublicacionCaptura,
+  RangoReferenciaInfo,
+  ReactivoSerologia,
+  SeccionCaptura,
+  SumaEstudio,
+  ValidacionEstudio,
+} from "./generated/captura";
 
 export interface RangoOverrideItem {
   limite_inferior?: number | string | null;
   limite_superior?: number | string | null;
   texto?: string | null;
   reestablecer?: boolean;
-}
-
-export interface ParametroCaptura {
-  codigo: string;
-  nombre: string;
-  tipo_campo: "NUMERICO" | "SELECCION" | "TEXTO" | "TEXTO_LIBRE" | "RECUENTO" | "FECHA" | "CALCULADO";
-  texto_sin_limite?: boolean;
-  captura_muestras?: { muestras_iniciales: number; sugerencia: string } | null;
-  muestras_seriadas?: { muestras: MuestraSeriada[]; resultado_anterior: string | null; pendientes: number[] } | null;
-  unidad: string | null;
-  unidad_editable?: boolean;
-  unidad_modificada?: boolean;
-  decimales: number | null;
-  opciones: string[] | null;
-  obligatorio: boolean;
-  requiere_confirmacion: boolean;
-  metodo: string | null;
-  muestra: string | null;
-  valor: string | null;
-  valor_informe?: string;
-  es_calculado: boolean;
-  calculable: boolean;
-  motivo_no_calculable: string | null;
-  codigo_motivo_no_calculable?: string | null;
-  confirmado: boolean;
-  es_defecto: boolean;
-  valor_defecto: string | null;
-  referencia: RangoReferenciaInfo | null;
-  bandera: "BAJO" | "NORMAL" | "ALTO" | null;
-  captura_serologia?: ConfigCapturaSerologia | null;
-  serologia?: PresentacionSerologia | null;
-}
-
-export interface EntradaSerologia {
-  reactividad: "" | "Negativo" | "Positivo";
-  dilucion: string;
-  reactivo: string;
-  sensibilidad: string;
-  unidad: string;
-}
-
-export interface ConfigCapturaSerologia {
-  modo: "CALCULO" | "TITULO";
-  diluciones: string[];
-  reactivos?: { nombre: string; sensibilidad: string; unidad: string }[];
-  personalizable?: boolean;
-  unidades?: string[];
-  sin_dilucion?: boolean;
-}
-
-export interface PresentacionSerologia {
-  entrada: EntradaSerologia;
-  resultado: string | null;
-  unidad: string;
-  referencia: string;
-  completo: boolean;
-  motivo: string | null;
-}
-
-export interface SeccionCaptura {
-  grupo: string | null;
-  formato?: "LISTA_TEXTO" | "MUESTRAS_SERIADAS" | "SELECCION_SIMPLE" | null;
-  parametros: ParametroCaptura[];
-  columnas?: { unidad: boolean; referencia: boolean; bandera: boolean; muestra?: boolean; metodo?: boolean } | null;
-}
-
-export interface MuestraSeriada {
-  numero: number;
-  fecha: string | null;
-  hora?: string | null;
-  turno?: string | null;
-  resultado: string | null;
-}
-
-export interface ValidacionEstudio {
-  severidad: "ERROR" | "ADVERTENCIA";
-  mensaje: string;
-  parametros: string[];
-}
-
-export interface CurvaToleranciaFila {
-  id: string;
-  etiqueta: string;
-  hora: string;
-  glucosa: string;
-  fecha: string;
-}
-
-export interface CurvaToleranciaCaptura {
-  configuracion: {
-    titulo: string;
-    unidad: string;
-    filas: CurvaToleranciaFila[];
-  };
-  fecha_estudio: string | null;
-  filas: Array<CurvaToleranciaFila & {
-    hora_valor: string | null;
-    glucosa_valor: string | null;
-    fecha_valor: string | null;
-    fecha_explicita: boolean;
-    instante: string | null;
-    minutos_desde_basal: string | null;
-    utilizada: boolean;
-    error: string | null;
-  }>;
-}
-
-export interface EstudioCaptura {
-  id_orden_estudio?: number;
-  id_estudio?: number;
-  codigo: string;
-  nombre: string;
-  observaciones?: string | null;
-  etiqueta_cayados?: string | null;
-  grupos_seleccionados: string[] | null;
-  secciones: SeccionCaptura[];
-  validaciones: ValidacionEstudio[];
-  sumas?: { parametros: string[]; valor: string | null; esperado: string; tolerancia: string; valida: boolean }[];
-  curva_tolerancia?: CurvaToleranciaCaptura | null;
-}
-
-export interface CompletitudCaptura {
-  completo: boolean;
-  pendientes: string[];
-  sin_confirmar: string[];
-  errores: string[];
-}
-
-export interface CapturaOrdenResponse {
-  orden: CapturaOrdenInfo;
-  estudios: EstudioCaptura[];
-  completitud: CompletitudCaptura;
 }
 
 export interface ConfiguracionLaboratorio {

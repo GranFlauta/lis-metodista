@@ -5,7 +5,7 @@
  * - Filtros en una fila: sexo, creado desde/hasta, casilla "Solo con pendientes".
  * - Tabla densa: CI, nombre completo, edad, sexo, teléfono, etiqueta "Pendiente (n)" (clic -> lista filtrada).
  * - Acciones por fila: Nueva orden (abre /ordenes/nueva?pacienteId=...), Editar y Ficha.
- * - Botón "Nuevo paciente" como secundario.
+ * - Cabecera única y acciones en celdas completas según docs/UX_GUIDE.md.
  * - ADMIN: solo lectura (sin botones de creación ni edición).
  * - Cero emojis, cero textos de desarrollo, sin almacenamiento en navegador.
  */
@@ -17,6 +17,7 @@ import { listarPacientesApi, PacienteDetalle } from "../../api/pacientes";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../auth/AuthProvider";
 import { PacienteFormModal } from "./PacienteFormModal";
+import { Icono } from "../../components/Icono";
 
 export const PacientesPage: React.FC = () => {
   const { usuario } = useAuth();
@@ -138,28 +139,18 @@ export const PacientesPage: React.FC = () => {
     Boolean(busqueda) || filtroSexo !== "TODOS" || Boolean(creadoDesde) || Boolean(creadoHasta) || soloPendientes;
 
   return (
-    <div className="lis-page-container">
-      {/* Cabecera */}
-      <div className="lis-page-header">
-        <div>
-          <h2>Gestión de Pacientes</h2>
-          <p className="lis-page-sub">
-            Búsqueda, gestión y expedientes clínicos de pacientes.
-          </p>
-        </div>
-
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          {!esAdmin && (
-            <button
-              type="button"
-              className="lis-btn lis-btn-secondary"
-              onClick={handleAbrirCrear}
-              title="Registrar paciente (acción secundaria)"
-            >
-              + Nuevo paciente
-            </button>
-          )}
-        </div>
+    <div className="lis-page-container lis-patients-page">
+      <div className="lis-patients-toolbar">
+        {!esAdmin && (
+          <button
+            type="button"
+            className="lis-btn lis-patients-create"
+            onClick={handleAbrirCrear}
+            title="Registrar nuevo paciente"
+          >
+            <Icono nombre="mas" size={16} /> NUEVO PACIENTE
+          </button>
+        )}
       </div>
 
       {/* Alerta de error */}
@@ -238,18 +229,9 @@ export const PacientesPage: React.FC = () => {
           />
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", height: "32px", padding: "0 4px" }}>
+        <div className="lis-patients-pending-filter">
           <label
             htmlFor="check-solo-pendientes"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              cursor: "pointer",
-              fontSize: "13px",
-              fontWeight: 600,
-              userSelect: "none",
-            }}
           >
             <input
               id="check-solo-pendientes"
@@ -260,7 +242,7 @@ export const PacientesPage: React.FC = () => {
                 setOffset(0);
               }}
             />
-            Solo con pendientes
+            SOLO CON PENDIENTES
           </label>
         </div>
 
@@ -279,28 +261,39 @@ export const PacientesPage: React.FC = () => {
       {/* Tabla Densa de Pacientes */}
       <div className="lis-table-card">
         <div className="lis-table-responsive">
-          <table className="lis-table" style={{ fontSize: "13.5px" }}>
+          <table className="lis-table lis-patients-table">
+            <colgroup>
+              <col className="lis-patients-ci-col" />
+              <col className="lis-patients-name-col" />
+              <col className="lis-patients-age-col" />
+              <col className="lis-patients-sex-col" />
+              <col className="lis-patients-phone-col" />
+              <col className="lis-patients-pending-col" />
+              {!esAdmin && <col className="lis-patients-order-col" />}
+              {!esAdmin && <col className="lis-patients-edit-col" />}
+              <col className="lis-patients-record-col" />
+            </colgroup>
             <thead>
               <tr>
-                <th style={{ width: "130px" }}>CI</th>
-                <th>Nombre completo</th>
-                <th style={{ width: "95px" }}>Edad</th>
-                <th style={{ width: "85px" }}>Sexo</th>
-                <th style={{ width: "115px" }}>Teléfono</th>
-                <th style={{ width: "130px" }}>Pendientes</th>
-                <th style={{ width: "210px", textAlign: "center" }}>Acciones</th>
+                <th className="lis-patients-ci-col" scope="col">CI</th>
+                <th className="lis-patients-name-col" scope="col">Nombre completo</th>
+                <th className="lis-patients-age-col" scope="col">Edad</th>
+                <th className="lis-patients-sex-col" scope="col">Sexo</th>
+                <th className="lis-patients-phone-col" scope="col">Teléfono</th>
+                <th className="lis-patients-pending-col" scope="col">Pendientes</th>
+                <th colSpan={esAdmin ? 1 : 3} scope={esAdmin ? "col" : "colgroup"}>ACCIONES</th>
               </tr>
             </thead>
             <tbody>
               {cargando ? (
                 <tr>
-                  <td colSpan={7} className="lis-table-loading">
+                  <td colSpan={esAdmin ? 7 : 9} className="lis-table-loading">
                     <CargaLaboratorio mensaje="Consultando base de pacientes…" />
                   </td>
                 </tr>
               ) : pacientes.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="lis-table-empty">
+                  <td colSpan={esAdmin ? 7 : 9} className="lis-table-empty">
                     <p style={{ fontWeight: 600, fontSize: "1rem" }}>No se encontraron pacientes registrados.</p>
                     <p className="lis-text-muted" style={{ marginTop: "0.25rem" }}>
                       {hayFiltrosActivos
@@ -318,7 +311,7 @@ export const PacientesPage: React.FC = () => {
                         {p.sin_ci ? (
                           <span className="lis-badge-sin-ci">Sin CI</span>
                         ) : (
-                          <span className="lis-cell-bold" style={{ letterSpacing: "0.02em" }}>
+                          <span style={{ letterSpacing: "0.02em" }}>
                             {p.ci}
                             {p.ci_complemento && (
                               <span style={{ color: "var(--primary)", marginLeft: "2px" }}>
@@ -329,24 +322,11 @@ export const PacientesPage: React.FC = () => {
                         )}
                       </td>
                       <td>
-                        <span className="lis-cell-bold">
-                          {p.apellido_paterno} {p.apellido_materno || ""},{" "}
-                        </span>
-                        <span>{p.nombres}</span>
+                        {[p.apellido_paterno, p.apellido_materno, p.nombres].filter(Boolean).join(" ")}
                       </td>
                       <td>{calcularEdadTexto(p.fecha_nacimiento)}</td>
-                      <td>
-                        <span
-                          className="lis-status-badge"
-                          style={{
-                            backgroundColor: p.sexo === "M" ? "var(--info-bg)" : "var(--sero-selected)",
-                            color: p.sexo === "M" ? "var(--info)" : "var(--sero-accent)",
-                            fontSize: "11.5px",
-                            padding: "1px 6px",
-                          }}
-                        >
-                          {p.sexo === "M" ? "M" : "F"}
-                        </span>
+                      <td className="lis-patients-sex-cell" data-sex={p.sexo}>
+                        {p.sexo}
                       </td>
                       <td>{p.telefono || "—"}</td>
                       <td>
@@ -364,37 +344,35 @@ export const PacientesPage: React.FC = () => {
                           <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>0 pendientes</span>
                         )}
                       </td>
-                      <td className="lis-text-right">
-                        <div className="lis-actions-cell" style={{ justifyContent: "center", gap: "4px" }}>
-                          {!esAdmin && (
-                            <button
-                              type="button"
-                              className="lis-btn lis-btn-primary lis-btn-sm"
-                              onClick={() => navigate(`/ordenes/nueva?pacienteId=${p.id}`)}
-                              title="Crear nueva orden para este paciente"
-                            >
-                              Nueva orden
-                            </button>
-                          )}
-                          {!esAdmin && (
-                            <button
-                              type="button"
-                              className="lis-btn lis-btn-outline lis-btn-sm"
-                              onClick={() => handleAbrirEditar(p)}
-                              title="Editar datos del paciente"
-                            >
-                              Editar
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="lis-btn lis-btn-secondary lis-btn-sm"
-                            onClick={() => navigate(`/pacientes/${p.id}`)}
-                            title="Ver ficha e historial de órdenes"
-                          >
-                            Ficha
-                          </button>
-                        </div>
+                      {!esAdmin && <td className="lis-patients-action-cell lis-patients-order-cell">
+                        <button
+                          type="button"
+                          className="lis-patients-cell-button"
+                          onClick={() => navigate(`/ordenes/nueva?pacienteId=${p.id}`)}
+                          title="Crear nueva orden para este paciente"
+                        >
+                          <Icono nombre="mas" size={16} /> NUEVA ORDEN
+                        </button>
+                      </td>}
+                      {!esAdmin && <td className="lis-patients-action-cell lis-patients-edit-cell">
+                        <button
+                          type="button"
+                          className="lis-patients-cell-button"
+                          onClick={() => handleAbrirEditar(p)}
+                          title="Editar datos del paciente"
+                        >
+                          <Icono nombre="editar" size={16} /> EDITAR
+                        </button>
+                      </td>}
+                      <td className="lis-patients-action-cell lis-patients-record-cell">
+                        <button
+                          type="button"
+                          className="lis-patients-cell-button"
+                          onClick={() => navigate(`/pacientes/${p.id}`)}
+                          title="Ver ficha e historial de órdenes"
+                        >
+                          <Icono nombre="documento" size={16} /> FICHA ({p.total_ordenes ?? "—"})
+                        </button>
                       </td>
                     </tr>
                   );

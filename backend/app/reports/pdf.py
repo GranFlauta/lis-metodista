@@ -14,7 +14,12 @@ from zoneinfo import ZoneInfo
 import pypdfium2 as pdfium
 from weasyprint import HTML
 from app.reports.curva import preparar_curva
-from app.reports.presentation import estudios_para_informe, formatear_numero_informe, resultado_para_informe
+from app.reports.presentation import (
+    etiqueta_opcion_quimica_ego,
+    estudios_para_informe,
+    formatear_numero_informe,
+    resultado_para_informe,
+)
 
 
 REPORT_DIR = Path(__file__).resolve().parent
@@ -59,7 +64,15 @@ def _resultado_clinico(parametro: dict[str, Any]) -> str | None:
 
 def _valor_referencia(parametro: dict[str, Any]) -> str:
     referencia = parametro.get("referencia") or {}
-    return str(referencia.get("texto") or "").strip()
+    texto = str(referencia.get("texto") or "").strip()
+    if not referencia.get("modificada"):
+        return texto
+
+    inferior = str(referencia.get("inferior") or "").strip()
+    superior = str(referencia.get("superior") or "").strip()
+    limites = f"{inferior} - {superior}" if inferior and superior else inferior or superior
+    unidad = "" if texto == limites else texto
+    return " ".join(parte for parte in (limites, unidad) if parte)
 
 
 def _preparar_estudios(estudios: list[dict[str, Any]], etiqueta_cayados: str | None = None, separador_decimal: str = ",") -> list[dict[str, Any]]:
@@ -91,6 +104,8 @@ def _preparar_estudios(estudios: list[dict[str, Any]], etiqueta_cayados: str | N
                 value = _resultado_clinico(param)
                 if value is None:
                     continue
+                if estudio.get("codigo") == "EGO" and seccion.get("grupo") == "QUIMICO":
+                    value = etiqueta_opcion_quimica_ego(value)
                 if param.get("tipo_campo") in ("NUMERICO", "CALCULADO") or param.get("serologia"):
                     value = formatear_numero_informe(value, separador_decimal)
                 if estudio.get("codigo") == "HEMOGRAMA" and seccion.get("grupo") == "DIFERENCIAL" and code.endswith("_PCT"):
@@ -138,21 +153,20 @@ def _preparar_estudios(estudios: list[dict[str, Any]], etiqueta_cayados: str | N
 
 
 def renderizar_html_informe(documento: dict[str, Any]) -> str:
-    """Prepara una plantilla de informe segura con autoescape y datos del snapshot."""
     from jinja2 import Environment, FileSystemLoader, select_autoescape
-
-    jinja = Environment(
-        loader=FileSystemLoader(TEMPLATE_DIR),
-        autoescape=select_autoescape(("html", "xml")),
-        trim_blocks=True,
-        lstrip_blocks=True,
-    )
+    """Prepara una plantilla de informe segura con autoescape y datos del snapshot."""
     prepared = dict(documento)
     prepared["presentacion"] = _datos_presentacion(documento)
     prepared["estudios"] = _preparar_estudios(
         documento.get("estudios") or [],
         documento.get("etiqueta_cayados"),
         documento.get("separador_decimal", ","),
+    )
+    jinja = Environment(
+        loader=FileSystemLoader(TEMPLATE_DIR),
+        autoescape=select_autoescape(("html", "xml")),
+        trim_blocks=True,
+        lstrip_blocks=True,
     )
     template = jinja.get_template("informe.html")
     return template.render(**prepared)

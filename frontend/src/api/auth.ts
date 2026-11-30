@@ -4,6 +4,7 @@
  */
 
 import { apiClient, setAccessToken } from "./client";
+import type { RolUsuario } from "../utils/roles";
 
 export interface UsuarioResumen {
   id: number;
@@ -11,7 +12,8 @@ export interface UsuarioResumen {
   nombres: string;
   apellido_paterno: string;
   apellido_materno: string | null;
-  rol: "ADMIN" | "BIOQUIMICO";
+  rol: RolUsuario;
+  escritura_habilitada: boolean;
 }
 
 export interface UsuarioAutenticado extends UsuarioResumen {

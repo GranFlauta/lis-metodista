@@ -1,7 +1,6 @@
 import { Icono } from "../../components/Icono";
 import React, { useState, useEffect } from "react";
 import { EstudioCatalogo } from "../../api/catalogo";
-import { formatearResultadoClinico } from "../../utils/formatoNumerico";
 import { SeleccionSubestudios } from "../../components/EstudiosPerfil";
 
 // --------------------------------------------------------------------------------
@@ -128,7 +127,7 @@ export const ModalEditarRango: React.FC<ModalEditarRangoProps> = ({
 
           <div style={{ marginBottom: "16px" }}>
             <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
-              Texto descriptivo alternativo (opcional):
+              Escribir unidad (opcional):
             </label>
             <input
               type="text"
@@ -136,7 +135,7 @@ export const ModalEditarRango: React.FC<ModalEditarRangoProps> = ({
               style={{ width: "100%" }}
               value={txt}
               onChange={(e) => setTxt(e.target.value)}
-              placeholder="Ej. 70 - 100 mg/dL"
+              placeholder="Ej. mg/dL"
             />
           </div>
 
@@ -277,228 +276,6 @@ export const ModalSeleccionarInmunosero: React.FC<ModalSeleccionarInmunoseroProp
               Guardar Subestudios
             </button>
           </div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-
-// --------------------------------------------------------------------------------
-// 3. MODAL CALCULADOR INTERACTIVO PCR SEMICUANTITATIVA
-// --------------------------------------------------------------------------------
-interface ModalCalculadorPcrProps {
-  abierto: boolean;
-  separadorDecimal: string;
-  onCerrar: () => void;
-  onAplicar: (resultadoTexto: string) => void;
-}
-
-export const ModalCalculadorPcr: React.FC<ModalCalculadorPcrProps> = ({
-  abierto,
-  separadorDecimal,
-  onCerrar,
-  onAplicar,
-}) => {
-  const [criterio, setCriterio] = useState<"Negativo" | "Positivo">("Negativo");
-  const [reactivo, setReactivo] = useState<"MONLAB" | "TECO" | "CUSTOM">("MONLAB");
-  const [sensibilidadCustom, setSensibilidadCustom] = useState<string>("6");
-  const [dilucion, setDilucion] = useState<string>("1/8");
-
-  if (!abierto) return null;
-
-  // Factores inversos
-  const dilucionesFactores: Record<string, number> = {
-    "1/2": 2,
-    "1/4": 4,
-    "1/8": 8,
-    "1/16": 16,
-    "1/32": 32,
-    "1/64": 64,
-  };
-
-  let sensibilidad = 6;
-  let unidad = "mg/L";
-  if (reactivo === "MONLAB") {
-    sensibilidad = 6;
-    unidad = "mg/L";
-  } else if (reactivo === "TECO") {
-    sensibilidad = 0.8;
-    unidad = "mg/dL";
-  } else {
-    sensibilidad = parseFloat(sensibilidadCustom.replace(",", ".")) || 0;
-    unidad = "mg/L";
-  }
-
-  const factor = dilucionesFactores[dilucion] || 1;
-  const tituloCalculado = factor * sensibilidad;
-  const tituloFormateado = formatearResultadoClinico(tituloCalculado.toString(), separadorDecimal);
-
-  const resultadoFinal =
-    criterio === "Negativo"
-      ? `Negativo (< ${sensibilidad} ${unidad})`
-      : `Positivo ${dilucion} (${tituloFormateado} ${unidad})`;
-
-  return (
-    <div
-      style={{
-        position: "fixed",
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: "rgba(0,0,0,0.5)",
-        zIndex: 1000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "16px",
-      }}
-      onClick={onCerrar}
-    >
-      <div
-        style={{
-          backgroundColor: "var(--bg-card)",
-          borderRadius: "var(--radius, 8px)",
-          padding: "20px",
-          width: "100%",
-          maxWidth: "480px",
-          boxShadow: "0 10px 25px rgba(0,0,0,0.2)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-          <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-main)" }}>
-            ⚡ Calculador PCR Semicuantitativa
-          </h3>
-          <button
-            type="button"
-            onClick={onCerrar}
-            style={{ border: "none", background: "none", fontSize: "18px", cursor: "pointer" }}
-          >
-            ✕
-          </button>
-        </div>
-
-        {/* 1. Criterio de reactividad */}
-        <div style={{ marginBottom: "12px" }}>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
-            1. Reactividad inicial:
-          </label>
-          <div style={{ display: "flex", gap: "10px" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="criterio_pcr"
-                checked={criterio === "Negativo"}
-                onChange={() => setCriterio("Negativo")}
-              />
-              <span>Negativo</span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="criterio_pcr"
-                checked={criterio === "Positivo"}
-                onChange={() => setCriterio("Positivo")}
-              />
-              <span style={{ fontWeight: 600, color: "var(--error)" }}>Positivo</span>
-            </label>
-          </div>
-        </div>
-
-        {/* 2. Si es positivo, seleccionar reactivo y dilución */}
-        {criterio === "Positivo" && (
-          <div style={{ padding: "10px", backgroundColor: "var(--bg-soft)", borderRadius: "var(--radius)", marginBottom: "12px", border: "1px solid var(--border-light)" }}>
-            <div style={{ marginBottom: "10px" }}>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
-                2. Marca del reactivo (Sensibilidad):
-              </label>
-              <select
-                className="lis-captura-input"
-                style={{ width: "100%" }}
-                value={reactivo}
-                onChange={(e) => setReactivo(e.target.value as any)}
-              >
-                <option value="MONLAB">MONLAB (Sensibilidad: 6 mg/L)</option>
-                <option value="TECO">TECO (Sensibilidad: 0.8 mg/dL)</option>
-                <option value="CUSTOM">Personalizada...</option>
-              </select>
-            </div>
-
-            {reactivo === "CUSTOM" && (
-              <div style={{ marginBottom: "10px" }}>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
-                  Sensibilidad personalizada (mg/L):
-                </label>
-                <input
-                  type="text"
-                  className="lis-captura-input"
-                  value={sensibilidadCustom}
-                  onChange={(e) => setSensibilidadCustom(e.target.value)}
-                  placeholder="Ej. 6"
-                />
-              </div>
-            )}
-
-            <div>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
-                3. Dilución máxima observada:
-              </label>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px" }}>
-                {Object.keys(dilucionesFactores).map((dil) => (
-                  <button
-                    key={dil}
-                    type="button"
-                    className={`lis-btn ${dilucion === dil ? "lis-btn-primary" : "lis-btn-outline"} lis-btn-sm`}
-                    style={{ fontSize: "12px" }}
-                    onClick={() => setDilucion(dil)}
-                  >
-                    {dil} (x{dilucionesFactores[dil]})
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Vista previa del resultado calculado */}
-        <div
-          style={{
-            padding: "10px",
-            backgroundColor: criterio === "Positivo" ? "var(--error-bg)" : "var(--success-bg)",
-            borderRadius: "var(--radius)",
-            marginBottom: "16px",
-            border: `1px solid ${criterio === "Positivo" ? "var(--error)" : "var(--success)"}`,
-          }}
-        >
-          <div style={{ fontSize: "11px", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 700 }}>
-            Resultado final a registrar:
-          </div>
-          <div style={{ fontSize: "15px", fontWeight: 700, color: criterio === "Positivo" ? "var(--error)" : "var(--success)", marginTop: "2px" }}>
-            {resultadoFinal}
-          </div>
-          {criterio === "Positivo" && (
-            <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
-              Cálculo: Factor {factor} × {sensibilidad} = {tituloFormateado} {unidad}
-            </div>
-          )}
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-          <button type="button" className="lis-btn lis-btn-secondary" onClick={onCerrar}>
-            Cancelar
-          </button>
-          <button
-            type="button"
-            className="lis-btn lis-btn-primary"
-            onClick={() => {
-              onAplicar(resultadoFinal);
-              onCerrar();
-            }}
-          >
-            Aplicar resultado
-          </button>
         </div>
       </div>
     </div>

@@ -76,7 +76,7 @@ class TestEvaluacionServicio(IntegrationTestCase):
     # Test 10: Hemograma y recálculo
     # -------------------------------------------------------------------------
     def test_10_hemograma_calculados_y_recalculo(self) -> None:
-        """10. Hemograma: hto 45 → GR 4815000, Hb 14.4 persistidos; cambiar hto los recalcula; borrar hto elimina calculados."""
+        """10. Hemograma: hto 45 → GR 4815000, Hb 14.40 persistidos; cambiar hto los recalcula; borrar hto elimina calculados."""
         orden = self.crear_orden_con_estudios(["HEMOGRAMA"])
 
         # Capturar hematocrito = 45
@@ -90,7 +90,7 @@ class TestEvaluacionServicio(IntegrationTestCase):
         self.assertIn("GLOBULOS_ROJOS", filas_por_param)
         self.assertIn("HEMOGLOBINA", filas_por_param)
         self.assertEqual(filas_por_param["GLOBULOS_ROJOS"].valor_numerico, D("4815000"))
-        self.assertEqual(filas_por_param["HEMOGLOBINA"].valor_numerico, D("14.4"))
+        self.assertEqual(filas_por_param["HEMOGLOBINA"].valor_numerico, D("14.40"))
         self.assertTrue(filas_por_param["GLOBULOS_ROJOS"].es_calculado)
         self.assertTrue(filas_por_param["HEMOGLOBINA"].es_calculado)
 
@@ -100,7 +100,7 @@ class TestEvaluacionServicio(IntegrationTestCase):
         filas2_por_param = {f.parametro.codigo: f for f in filas2}
 
         self.assertEqual(filas2_por_param["GLOBULOS_ROJOS"].valor_numerico, D("4280000"))
-        self.assertEqual(filas2_por_param["HEMOGLOBINA"].valor_numerico, D("12.8"))
+        self.assertEqual(filas2_por_param["HEMOGLOBINA"].valor_numerico, D("12.80"))
 
         # Borrar hematocrito -> elimina las filas calculadas (D3-08)
         resp3 = guardar_resultados_orden(self.db, orden, {"HEMATOCRITO": None}, self.bio)

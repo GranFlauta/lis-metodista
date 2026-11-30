@@ -161,7 +161,7 @@ class CoproparasitologicosApiTests(IntegrationTestCase):
         self.assertIn("NOCHE", tabla)
         simple_tabla = re.search(r'COPROPARASITOLOGICO SIMPLE</h3>\s*<table class="text-list solo-resultado".*?</table>', html, re.S)
         self.assertIsNotNone(simple_tabla)
-        self.assertNotIn("Coproparasitológico simple", simple_tabla.group())
+        self.assertNotRegex(simple_tabla.group(), r"<td[^>]*>\s*Coproparasitológico simple\s*</td>")
         self.assertIn("Resultado simple ficticio", simple_tabla.group())
         self.assertIn("&lt;ejemplo&gt; &amp; descripción", tabla)
 

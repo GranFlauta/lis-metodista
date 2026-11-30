@@ -63,12 +63,15 @@ class EdicionInforme(Base):
     __tablename__ = "ediciones_informe"
 
     id_edicion = Column(BigInteger, primary_key=True, index=True)
-    id_informe_base = Column(BigInteger, ForeignKey("informes.id_informe"), nullable=False, unique=True)
+    id_informe_base = Column(BigInteger, ForeignKey("informes.id_informe"), nullable=False)
+    id_informe_resultado = Column(BigInteger, ForeignKey("informes.id_informe"), nullable=True)
     id_usuario = Column(BigInteger, ForeignKey("laboratorio.usuarios.id_usuario"), nullable=False)
     justificativo = Column(Text, nullable=False)
     creada_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    publicada_en = Column(DateTime(timezone=True), nullable=True)
 
     informe_base = relationship("Informe", foreign_keys=[id_informe_base])
+    informe_resultado = relationship("Informe", foreign_keys=[id_informe_resultado])
     usuario = relationship("Usuario", foreign_keys=[id_usuario])
 
 

@@ -60,6 +60,11 @@ podman exec -it lis_backend_1 python -m app.cli crear-admin
 
 La cantidad de pruebas cambia al ampliar el catálogo. Las pruebas de integración usan una base PostgreSQL exclusiva cuyo nombre termina en `_test`; no apuntes la suite a la base activa.
 
+En ejecución local (`MODO_PRODUCCION=false`), Swagger está disponible en
+`http://127.0.0.1:8000/docs` y el esquema OpenAPI en
+`http://127.0.0.1:8000/openapi.json`. En producción la documentación permanece
+desactivada por defecto; `ENABLE_DOCS=true` la habilita explícitamente.
+
 ```bash
 # A) Tests unitarios (sin base de datos)
 cd backend

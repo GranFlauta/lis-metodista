@@ -18,6 +18,7 @@ export interface PacienteDetalle {
   telefono: string | null;
   creado_en: string;
   pendientes?: number;
+  total_ordenes?: number;
 }
 
 export interface PacienteListaResponse {

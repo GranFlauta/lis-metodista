@@ -41,6 +41,8 @@ test("conserva ceros, precisión decimal y un campo realmente vacío", () => {
   assert.equal(formatearEntradaNumerica("12345678901234.123456"), "12.345.678.901.234,123456");
   assert.equal(procesarEdicionNumerica("2.2", "", ",", "deleteContentBackward").valor, "");
   assert.equal(formatearResultadoClinico("12345678901234.123456"), "12.345.678.901.234,123456");
+  assert.equal(formatearResultadoClinico("12.48"), "12,48");
+  assert.equal(formatearResultadoClinico("12.48", "."), "12.48");
 });
 
 test("permite editar en el centro y mantiene la posición lógica del cursor", () => {

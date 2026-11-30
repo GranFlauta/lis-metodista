@@ -58,7 +58,7 @@ class TestCicloVidaSesion(IntegrationTestCase):
         self.assertEqual(r_muerta.status_code, 401)
         self.assertEqual(r_muerta.json()["codigo"], "SESION_EXPIRADA")
 
-        sesion = self.db.query(Sesion).first()
+        self.db.refresh(sesion)
         self.assertIsNotNone(sesion.revocada_en)
 
         evento = self.db.query(LogSeguridad).filter(LogSeguridad.accion == "SESION_EXPIRADA").first()
@@ -689,3 +689,39 @@ class TestCicloVidaSesion(IntegrationTestCase):
         # Sin cuerpo responde 200
         r3 = self.client.post("/api/auth/heartbeat", headers=headers)
         self.assertEqual(r3.status_code, 200)
+
+    def test_token_con_sub_y_sid_de_usuarios_distintos_es_rechazado_sin_revocar(self) -> None:
+        """La firma válida no basta: la sesión debe pertenecer al sujeto del JWT."""
+        from app.core.security import create_access_token
+
+        usuario_a = self.crear_usuario_test(
+            usuario="vinculo_sesion_a",
+            password="PasswordSeguro123!",
+            rol="BIOQUIMICO",
+        )
+        usuario_b = self.crear_usuario_test(
+            usuario="vinculo_sesion_b",
+            password="PasswordSeguro123!",
+            rol="BIOQUIMICO",
+        )
+        login = self.client.post(
+            "/api/auth/login",
+            json={"usuario": usuario_a.usuario, "password": "PasswordSeguro123!"},
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        sesion_a = self.db.query(Sesion).filter(Sesion.id_usuario == usuario_a.id_usuario).one()
+        token_incongruente = create_access_token(
+            subject=usuario_b.id_usuario,
+            session_id=str(sesion_a.id_sesion),
+            role="BIOQUIMICO",
+        )
+
+        respuesta = self.client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {token_incongruente}"},
+        )
+
+        self.assertEqual(respuesta.status_code, 401)
+        self.assertEqual(respuesta.json()["codigo"], "SESION_EXPIRADA")
+        self.db.refresh(sesion_a)
+        self.assertIsNone(sesion_a.revocada_en)

@@ -6,6 +6,8 @@ set -eu
 DESTINO=/backups
 ARCHIVO="$DESTINO/lis_$(date +%Y%m%d_%H%M%S).dump"
 mkdir -p "$DESTINO"
+chmod 700 "$DESTINO"
 pg_dump --format=custom --file="$ARCHIVO"
+chmod 600 "$ARCHIVO"
 echo "[backup] OK $ARCHIVO ($(du -h "$ARCHIVO" | cut -f1))"
 find "$DESTINO" -name 'lis_*.dump' -mtime +"${BACKUP_RETENTION_DAYS:-30}" -delete

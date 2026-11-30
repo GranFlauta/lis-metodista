@@ -23,6 +23,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.clock import reset_clock, set_simulated_time
+from app.core.test_safety import redact_database_url, validate_test_environment
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_password_hash
@@ -53,7 +54,7 @@ def validar_database_url_test(url: str | None) -> str:
     if not db_name or not db_name.endswith("_test"):
         raise ValueError(
             f"Guarda de seguridad de pruebas (D35-04 / A3): La base de datos de pruebas debe terminar en '_test' "
-            f"para evitar el borrado accidental de datos reales. Base detectada: '{db_name or '(vacía)'}' en '{url_limpia}'."
+            f"para evitar el borrado accidental de datos reales. Base detectada: '{db_name or '(vacía)'}'."
         )
 
     return url_limpia
@@ -62,13 +63,15 @@ def validar_database_url_test(url: str | None) -> str:
 _test_database_url: str | None = None
 _test_engine = None
 _TestingSessionLocal = None
+_fixture_engine = None
+_ApplicationSessionLocal = None
 
 
 def get_test_database_url() -> str:
     """Obtiene y valida la URL de la base de datos de prueba desde TEST_DATABASE_URL."""
     global _test_database_url
     if _test_database_url is None:
-        _test_database_url = validar_database_url_test(os.environ.get("TEST_DATABASE_URL"))
+        _test_database_url = validate_test_environment(os.environ)
     return _test_database_url
 
 
@@ -92,8 +95,24 @@ def get_testing_session_local():
     """Obtiene o inicializa la fábrica de sesiones para pruebas."""
     global _TestingSessionLocal
     if _TestingSessionLocal is None:
-        _TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=get_test_engine())
+        _TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=get_fixture_engine())
     return _TestingSessionLocal
+
+
+def get_fixture_engine():
+    global _fixture_engine
+    if _fixture_engine is None:
+        get_test_database_url()
+        url = validate_test_environment(os.environ, administrative=True)
+        _fixture_engine = create_engine(url, pool_pre_ping=True, connect_args={"options": "-csearch_path=laboratorio,public"})
+    return _fixture_engine
+
+
+def get_application_session_local():
+    global _ApplicationSessionLocal
+    if _ApplicationSessionLocal is None:
+        _ApplicationSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=get_test_engine())
+    return _ApplicationSessionLocal
 
 
 def __getattr__(name: str) -> Any:
@@ -117,7 +136,7 @@ class IntegrationTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        engine = get_test_engine()
+        engine = get_fixture_engine()
         session_factory = get_testing_session_local()
 
         # 1. Comprobar conectividad con PostgreSQL real (solo capturando OperationalError)
@@ -125,12 +144,10 @@ class IntegrationTestCase(unittest.TestCase):
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
         except OperationalError as exc:
-            url = get_test_database_url()
             raise AssertionError(
-                f"La base de datos de pruebas no responde en '{url}': {exc}. "
-                "Asegúrese de levantar la base de datos (ej. podman compose up -d db) "
-                "y definir la variable TEST_DATABASE_URL correctamente."
-            ) from exc
+                f"La instancia de pruebas no responde en {redact_database_url(get_test_database_url())}. "
+                "Prepare compose.test.yml; no utilice el servicio db activo."
+            ) from None
 
         # 2. Verificar que existan las tablas requeridas y el trigger en el esquema 'laboratorio'
         tablas_requeridas = {"usuarios", "sesiones", "log_seguridad", "informes", "folios"}
@@ -191,7 +208,7 @@ class IntegrationTestCase(unittest.TestCase):
         self.db.query(Usuario).delete()
 
         def override_get_db() -> Generator[Session, None, None]:
-            db_session = session_factory()
+            db_session = get_application_session_local()()
             try:
                 yield db_session
             finally:

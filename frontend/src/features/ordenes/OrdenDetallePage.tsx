@@ -9,6 +9,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
+import { nombrePerfilVisible } from "../../components/EstudiosPerfil";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   actualizarOrdenApi,
@@ -19,16 +20,16 @@ import {
 } from "../../api/ordenes";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../auth/AuthProvider";
-import { obtenerEstudiosAgregados } from "../../utils/ordenesMemoria";
 import { capitalizarNombrePropio } from "../../utils/formatoTexto";
 
 export const OrdenDetallePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { usuario } = useAuth();
-  const esAdmin = usuario?.rol === "ADMIN";
 
   const [orden, setOrden] = useState<OrdenDetalle | null>(null);
+  const esAdmin = usuario?.rol === "ADMIN" ||
+    (usuario?.rol === "JEFE_BIOQUIMICO" && orden !== null && orden.autor.id !== usuario.id);
   const [cargando, setCargando] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [mensajeExito, setMensajeExito] = useState<string | null>(null);
@@ -60,7 +61,7 @@ export const OrdenDetallePage: React.FC = () => {
       if (err instanceof ApiError) {
         if (err.status === 404) {
           setError(
-            esAdmin
+            usuario?.rol === "ADMIN" || usuario?.rol === "JEFE_BIOQUIMICO"
               ? `No se encontró ninguna orden clínica con el identificador #${id}.`
               : "La orden no existe o pertenece a otro profesional bioquímico."
           );
@@ -73,7 +74,7 @@ export const OrdenDetallePage: React.FC = () => {
     } finally {
       setCargando(false);
     }
-  }, [id, esAdmin]);
+  }, [id, usuario?.rol]);
 
   useEffect(() => {
     cargarOrden();
@@ -346,7 +347,7 @@ export const OrdenDetallePage: React.FC = () => {
 
           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
             <span className="lis-chip lis-chip-primary" style={{ fontWeight: 700 }}>
-              {orden.perfil ? orden.perfil.nombre : "Selección personalizada"}
+              {orden.perfil ? nombrePerfilVisible(orden.perfil.nombre) : "Selección personalizada"}
             </span>
           </div>
         </div>
@@ -412,10 +413,7 @@ export const OrdenDetallePage: React.FC = () => {
               Estudios Solicitados
             </h3>
             <span className="lis-chip lis-chip-primary" style={{ fontWeight: 700 }}>
-              {orden.estudios.length +
-                obtenerEstudiosAgregados(orden.id).filter(
-                  (extra) => !orden.estudios.some((e) => e.codigo === extra.codigo)
-                ).length}{" "}
+              {orden.estudios.length}{" "}
               estudios
             </span>
           </div>
@@ -425,16 +423,7 @@ export const OrdenDetallePage: React.FC = () => {
           <table className="lis-table lis-table-dense" aria-label="Estudios solicitados">
             <thead><tr><th scope="col">Código</th><th scope="col">Estudio</th><th scope="col">Grupos solicitados</th></tr></thead>
             <tbody>
-            {[
-              ...orden.estudios,
-              ...obtenerEstudiosAgregados(orden.id)
-                .filter((extra) => !orden.estudios.some((e) => e.codigo === extra.codigo))
-                .map((extra) => ({
-                  codigo: extra.codigo,
-                  nombre: extra.nombre,
-                  grupos: null,
-                })),
-            ].map((est) => (
+            {orden.estudios.map((est) => (
               <tr key={est.codigo}>
                 <td><span className="lis-chip lis-chip-primary">{est.codigo}</span></td>
                 <td className="lis-cell-bold">{est.nombre}</td>
