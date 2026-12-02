@@ -110,7 +110,7 @@ export const CambiarPasswordPage: React.FC = () => {
             <input
               id="input-pwd-actual"
               type="password"
-              autoComplete="current-password"
+              autoComplete="off"
               required
               disabled={enviando || exito}
               value={passwordActual}

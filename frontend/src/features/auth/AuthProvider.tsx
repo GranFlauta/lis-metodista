@@ -23,11 +23,15 @@ import {
   ConfigSesionResumen,
 } from "../../api/auth";
 import {
+  cancelarRefrescoEnCurso,
   setAccessToken,
+  setIdentidadSesion,
   setOnMustChangePassword,
   setOnSessionExpired,
   ApiError,
 } from "../../api/client";
+import { avanzarGeneracionSesion } from "../../api/generacionSesion";
+import { publicarEventoSesion, suscribirEventosSesion } from "./canalSesion";
 
 interface AuthContextType {
   usuario: UsuarioAutenticado | null;
@@ -61,6 +65,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const heartbeatInFlightRef = useRef<boolean>(false);
   const actividadPendienteRef = useRef<boolean>(false);
   const ultimoMouseMoveRef = useRef<number>(0);
+  const ultimaVerificacionVisibilidadRef = useRef<number>(0);
 
   const detenerLatido = useCallback(() => {
     if (heartbeatIntervalRef.current !== null) {
@@ -69,16 +74,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const cerrarSesionLocal = useCallback((mensajeExpiracion?: string) => {
+  const limpiarEstadoLocal = useCallback(() => {
     detenerLatido();
     setAccessToken(null);
+    setIdentidadSesion(null);
     setUsuario(null);
     setSegundosRestantesInactividad(null);
     actividadPendienteRef.current = false;
+  }, [detenerLatido]);
+
+  // Cierre forzado local (expiración, cambio de identidad o evento de otra
+  // pestaña). Nunca llama al logout del backend ni conserva la generación.
+  const cerrarSesionLocal = useCallback((mensajeExpiracion?: string) => {
+    avanzarGeneracionSesion();
+    cancelarRefrescoEnCurso();
+    limpiarEstadoLocal();
     if (mensajeExpiracion) {
       setErrorSesion(mensajeExpiracion);
     }
-  }, [detenerLatido]);
+  }, [limpiarEstadoLocal]);
 
   // Serialize heartbeats so an activity signal is not lost behind an automatic ping.
   const ejecutarLatido = useCallback(async (forzarActividad: boolean = false) => {
@@ -160,21 +174,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [usuario, ejecutarLatido]);
 
-  // 2. Al volver la pestaña a primer plano (visibilitychange), latido inmediato (T5 punto 6)
+  // 2. Al volver la pestaña a primer plano, verificar /me (máx. cada 5 s).
+  //    El interceptor renueva ante 401 y fuerza el cierre ante un 409 de
+  //    identidad, sin confiar en una respuesta de refresh aislada.
   useEffect(() => {
     if (!usuario) return;
 
     const manejarVisibilidad = () => {
-      if (document.visibilityState === "visible") {
-        ejecutarLatido(false);
-      }
+      if (document.visibilityState !== "visible") return;
+      const ahoraMs = Date.now();
+      if (ahoraMs - ultimaVerificacionVisibilidadRef.current < 5000) return;
+      ultimaVerificacionVisibilidadRef.current = ahoraMs;
+      void getMeApi().catch(() => {
+        // El interceptor HTTP ya cierra la sesión ante 401 definitivo o 409.
+      });
     };
 
     document.addEventListener("visibilitychange", manejarVisibilidad);
     return () => {
       document.removeEventListener("visibilitychange", manejarVisibilidad);
     };
-  }, [usuario, ejecutarLatido]);
+  }, [usuario]);
 
   // 3. Temporizador de latido reactivo al usuario y al intervalo configurado
   useEffect(() => {
@@ -209,7 +229,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [usuario, segundosRestantesInactividad, ejecutarLatido]);
 
-  // 5. Inicialización de sesión con /api/auth/refresh
+  // 5. Inicialización de sesión: refresh + /me obligatorio. Si /me falla no se
+  //    fabrica una sesión a partir de la respuesta de refresh (C10).
   useEffect(() => {
     let montado = true;
 
@@ -222,19 +243,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setConfigSesion(tokenResp.config_sesion);
         }
 
-        try {
-          const perfil = await getMeApi();
-          if (montado) {
-            setUsuario(perfil);
-          }
-        } catch {
-          if (montado) {
-            setUsuario({
-              ...tokenResp.usuario,
-              debe_cambiar_password: tokenResp.debe_cambiar_password,
-            });
-          }
-        }
+        const perfil = await getMeApi();
+        if (!montado) return;
+
+        setIdentidadSesion(perfil.id);
+        setUsuario(perfil);
       } catch {
         if (montado) {
           cerrarSesionLocal();
@@ -265,8 +278,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [cerrarSesionLocal]);
 
+  // 7. Canal de sesión entre pestañas. Sólo login/logout explícitos emiten.
+  useEffect(() => {
+    return suscribirEventosSesion((evento) => {
+      cerrarSesionLocal(
+        evento.tipo === "login"
+          ? "La sesión se inició en otra pestaña. Vuelve a iniciar sesión."
+          : "La sesión se cerró en otra pestaña.",
+      );
+    });
+  }, [cerrarSesionLocal]);
+
   const login = async (payload: LoginPayload): Promise<TokenResponse> => {
     setErrorSesion(null);
+    // Una nueva generación invalida cualquier refresh anterior en curso.
+    avanzarGeneracionSesion();
+    cancelarRefrescoEnCurso();
     const resp = await loginApi(payload);
     if (resp.config_sesion) {
       setConfigSesion(resp.config_sesion);
@@ -276,6 +303,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       debe_cambiar_password: resp.debe_cambiar_password,
     };
     setUsuario(usuarioAuth);
+    publicarEventoSesion("login");
     return resp;
   };
 
@@ -283,7 +311,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await logoutApi();
     } finally {
-      cerrarSesionLocal();
+      avanzarGeneracionSesion();
+      cancelarRefrescoEnCurso();
+      limpiarEstadoLocal();
+      publicarEventoSesion("logout");
     }
   };
 

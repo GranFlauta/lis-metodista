@@ -8,6 +8,9 @@
  * - Manejo de 403 DEBE_CAMBIAR_PASSWORD redirigiendo a /cambiar-password.
  */
 
+import { evaluarRefresco } from "./evaluarRefresco";
+import { obtenerGeneracionSesion } from "./generacionSesion";
+
 export interface ErrorResponse {
   codigo: string;
   mensaje: string;
@@ -32,6 +35,9 @@ export class ApiError extends Error {
 // Token de acceso estrictamente en memoria (§5, §9)
 let inMemoryAccessToken: string | null = null;
 
+// Identidad de la sesión actual (id entero publicado por el backend).
+let identidadSesion: number | null = null;
+
 // Callbacks para eventos globales del ciclo de sesión
 let onSessionExpiredCallback: (() => void) | null = null;
 let onMustChangePasswordCallback: (() => void) | null = null;
@@ -45,6 +51,23 @@ export function getAccessToken(): string | null {
   return inMemoryAccessToken;
 }
 
+export function setIdentidadSesion(id: number | null): void {
+  identidadSesion =
+    typeof id === "number" && Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function getIdentidadSesion(): number | null {
+  return identidadSesion;
+}
+
+/**
+ * Invalida el refresh en curso. La respuesta que llegue después se descarta
+ * porque su generación ya no coincidirá con la generación actual.
+ */
+export function cancelarRefrescoEnCurso(): void {
+  refreshInFlight = null;
+}
+
 export function setOnSessionExpired(callback: () => void): void {
   onSessionExpiredCallback = callback;
 }
@@ -55,13 +78,25 @@ export function setOnMustChangePassword(callback: () => void): void {
 
 async function renewAccessToken(): Promise<string> {
   if (!refreshInFlight) {
-    refreshInFlight = (async () => {
+    const generacionSolicitud = obtenerGeneracionSesion();
+    const idAnterior = identidadSesion;
+    const tokenEnMemoria = inMemoryAccessToken;
+
+    const ejecucion = (async () => {
+      const cabeceras: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-LIS-Client": "web",
+      };
+      // El Bearer vincula el refresh con la identidad local. Si la cookie ya
+      // pertenece a otra identidad, el backend responde 409 y se fuerza el
+      // cierre en lugar de reintentar con un token ajeno.
+      if (tokenEnMemoria) {
+        cabeceras["Authorization"] = `Bearer ${tokenEnMemoria}`;
+      }
+
       const response = await fetch("/api/auth/refresh", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-LIS-Client": "web",
-        },
+        headers: cabeceras,
         credentials: "include",
       });
 
@@ -78,12 +113,47 @@ async function renewAccessToken(): Promise<string> {
         throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
       }
 
-      const refreshData = (await response.json()) as { access_token: string };
+      const refreshData = (await response.json()) as {
+        access_token: string;
+        usuario?: { id?: unknown };
+      };
+
+      // Descarta respuestas de una generación ya superada.
+      if (obtenerGeneracionSesion() !== generacionSolicitud) {
+        throw new ApiError(
+          409,
+          "SESION_GENERACION_OBSOLETA",
+          "La respuesta de refresh pertenece a una sesión anterior.",
+        );
+      }
+
+      const evaluacion = evaluarRefresco({
+        generacionSolicitud,
+        generacionActual: obtenerGeneracionSesion(),
+        idAnterior,
+        respuesta: refreshData.usuario,
+      });
+      if (!evaluacion.valido) {
+        throw new ApiError(
+          409,
+          "SESION_IDENTIDAD_DISTINTA",
+          "La identidad de la sesión cambió durante la renovación.",
+          { motivo: evaluacion.motivo },
+        );
+      }
+
       setAccessToken(refreshData.access_token);
       return refreshData.access_token;
-    })().finally(() => {
-      refreshInFlight = null;
-    });
+    })();
+
+    refreshInFlight = ejecucion;
+    const limpiar = () => {
+      // No pisar un refresh más nuevo iniciado tras un cierre forzado.
+      if (refreshInFlight === ejecucion) {
+        refreshInFlight = null;
+      }
+    };
+    void ejecucion.then(limpiar, limpiar);
   }
   return refreshInFlight;
 }
@@ -166,18 +236,36 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       !endpoint.includes("/api/auth/refresh") &&
       !endpoint.includes("/api/auth/login")
     ) {
+      const generacionAntesDelRefresh = obtenerGeneracionSesion();
+      const identidadAntesDelRefresh = identidadSesion;
+
       try {
         await renewAccessToken();
       } catch (refreshError: unknown) {
         if (
           refreshError instanceof ApiError &&
-          refreshError.status === 401 &&
-          refreshError.codigo === "SESION_EXPIRADA"
+          ((refreshError.status === 401 && refreshError.codigo === "SESION_EXPIRADA") ||
+            (refreshError.status === 409 &&
+              refreshError.codigo === "SESION_IDENTIDAD_DISTINTA"))
         ) {
           setAccessToken(null);
+          setIdentidadSesion(null);
           onSessionExpiredCallback?.();
         }
         throw refreshError;
+      }
+
+      // Nunca reintentar con el token de otra identidad ni tras un cambio de
+      // generación (login/logout/cierre ocurrido durante la renovación).
+      if (
+        obtenerGeneracionSesion() !== generacionAntesDelRefresh ||
+        identidadSesion !== identidadAntesDelRefresh
+      ) {
+        throw new ApiError(
+          409,
+          "SESION_GENERACION_OBSOLETA",
+          "La sesión cambió mientras se renovaba el acceso.",
+        );
       }
 
       // Retry the original request once, including heartbeat requests.

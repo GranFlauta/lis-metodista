@@ -3,7 +3,12 @@
  * PROMPT_FASE_1.md §6.2.
  */
 
-import { apiClient, setAccessToken } from "./client";
+import {
+  apiClient,
+  cancelarRefrescoEnCurso,
+  setAccessToken,
+  setIdentidadSesion,
+} from "./client";
 import { validarIdentidadUsuario } from "./identidadUsuario";
 import type { RolUsuario } from "../utils/roles";
 
@@ -66,6 +71,7 @@ export async function loginApi(payload: LoginPayload): Promise<TokenResponse> {
   });
   validarIdentidadUsuario(data.usuario);
   setAccessToken(data.access_token);
+  setIdentidadSesion(data.usuario.id);
   return data;
 }
 
@@ -76,6 +82,7 @@ export async function refreshApi(): Promise<TokenResponse> {
   });
   validarIdentidadUsuario(data.usuario);
   setAccessToken(data.access_token);
+  setIdentidadSesion(data.usuario.id);
   return data;
 }
 
@@ -100,6 +107,8 @@ export async function logoutApi(): Promise<void> {
     });
   } finally {
     setAccessToken(null);
+    setIdentidadSesion(null);
+    cancelarRefrescoEnCurso();
   }
 }
 
