@@ -88,6 +88,15 @@ class ConflictoError(AppError):
         super().__init__(status.HTTP_409_CONFLICT, "CONFLICTO", mensaje, extra)
 
 
+class SesionIdentidadDistintaError(AppError):
+    def __init__(
+        self,
+        mensaje: str = "La identidad del token no coincide con la sesión de la cookie.",
+    ) -> None:
+        # Sin datos de identidad en el cuerpo: no revelar sujetos ni sesiones.
+        super().__init__(status.HTTP_409_CONFLICT, "SESION_IDENTIDAD_DISTINTA", mensaje)
+
+
 class PasswordDebilError(AppError):
     def __init__(self, mensaje: str) -> None:
         super().__init__(status.HTTP_422_UNPROCESSABLE_ENTITY, "PASSWORD_DEBIL", mensaje)

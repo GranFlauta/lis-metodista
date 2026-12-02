@@ -386,6 +386,69 @@ def verify_refresh_token(raw_token: str, stored_hash: str) -> bool:
 
 
 # -----------------------------------------------------------------------------
+# 6. Decodificación de Bearer para Refresh (tolerante sólo a exp)
+# -----------------------------------------------------------------------------
+
+def decode_access_token_para_refresco(token: str) -> dict[str, Any]:
+    """
+    Decodifica un Bearer para el endpoint de refresh.
+
+    A diferencia de `decode_access_token`, acepta tokens con `exp` vencido para
+    poder comparar la identidad del Bearer con la sesión de la cookie. No relaja
+    la firma: sólo se omite la comprobación automática de `exp`; el resto de
+    claims obligatorios se validan explícitamente.
+
+    Claims exigidos: `typ="access"`, `sub` entero positivo, `sid` no vacío e
+    `iat` entero. Un token inválido lanza TokenInvalidError.
+    """
+    if not token:
+        raise TokenInvalidError("El token no puede estar vacío.")
+
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_exp": False, "verify_iat": False, "verify_nbf": False},
+        )
+    except jwt.PyJWTError as exc:
+        raise TokenInvalidError("El token de acceso no es válido o está malformado.") from exc
+
+    if payload.get("typ") != "access":
+        raise TokenInvalidError("El token no es un token de acceso.")
+
+    sub = payload.get("sub")
+    if isinstance(sub, bool):
+        raise TokenInvalidError("El claim sub no es un entero válido.")
+    if isinstance(sub, int):
+        sub_entero = sub
+    elif isinstance(sub, str) and sub.strip().isdigit():
+        sub_entero = int(sub.strip())
+    else:
+        raise TokenInvalidError("El claim sub no es un entero válido.")
+    if sub_entero <= 0:
+        raise TokenInvalidError("El claim sub no es un entero válido.")
+
+    sid = payload.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        raise TokenInvalidError("El claim sid es obligatorio.")
+
+    iat = payload.get("iat")
+    if isinstance(iat, bool) or not isinstance(iat, int):
+        raise TokenInvalidError("El claim iat es obligatorio y debe ser entero.")
+
+    instante = ahora().timestamp()
+    if iat > instante:
+        raise TokenInvalidError("El token fue emitido en el futuro.")
+    nbf = payload.get("nbf")
+    if nbf is not None:
+        if isinstance(nbf, bool) or not isinstance(nbf, int) or nbf > instante:
+            raise TokenInvalidError("El token aún no es válido.")
+
+    return payload
+
+
+# -----------------------------------------------------------------------------
 # Aliases para compatibilidad idiomática y convención de nombres
 # -----------------------------------------------------------------------------
 hash_password = get_password_hash
@@ -395,6 +458,7 @@ validar_politica_password = validate_password_policy
 verificar_politica_password = check_password_policy
 crear_token_acceso = create_access_token
 decodificar_token_acceso = decode_access_token
+decodificar_token_acceso_para_refresco = decode_access_token_para_refresco
 generar_token_opaco = generate_opaque_token
 generar_refresh_token = generate_refresh_token
 hash_refresh_token = hash_token
