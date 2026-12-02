@@ -4,6 +4,7 @@
  */
 
 import { apiClient, setAccessToken } from "./client";
+import { validarIdentidadUsuario } from "./identidadUsuario";
 import type { RolUsuario } from "../utils/roles";
 
 export interface UsuarioResumen {
@@ -63,6 +64,7 @@ export async function loginApi(payload: LoginPayload): Promise<TokenResponse> {
     body: JSON.stringify(payload),
     retryOnSessionExpired: false,
   });
+  validarIdentidadUsuario(data.usuario);
   setAccessToken(data.access_token);
   return data;
 }
@@ -72,6 +74,7 @@ export async function refreshApi(): Promise<TokenResponse> {
     method: "POST",
     retryOnSessionExpired: false,
   });
+  validarIdentidadUsuario(data.usuario);
   setAccessToken(data.access_token);
   return data;
 }
@@ -101,9 +104,10 @@ export async function logoutApi(): Promise<void> {
 }
 
 export async function getMeApi(): Promise<UsuarioAutenticado> {
-  return apiClient<UsuarioAutenticado>("/api/auth/me", {
+  const usuario = await apiClient<UsuarioAutenticado>("/api/auth/me", {
     method: "GET",
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function cambiarPasswordApi(payload: CambiarPasswordPayload): Promise<void> {

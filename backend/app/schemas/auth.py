@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 
 # -----------------------------------------------------------------------------
@@ -93,7 +93,11 @@ class UsuarioResumenResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador único del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     usuario: str = Field(..., description="Login de usuario.")
     nombres: str = Field(..., description="Nombres.")
     apellido_paterno: str = Field(..., description="Primer apellido.")
@@ -115,7 +119,11 @@ class MeResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador del usuario publicado como 'id' en HTTP.",
+    )
     usuario: str = Field(..., description="Login del usuario.")
     nombres: str = Field(..., description="Nombres.")
     apellido_paterno: str = Field(..., description="Primer apellido.")
@@ -138,7 +146,11 @@ class UsuarioResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id_usuario: int = Field(..., description="Identificador único del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     id_rol: int | None = Field(default=None, description="Identificador del rol.")
     rol: str = Field(..., description="Nombre del rol asignado (ADMIN o BIOQUIMICO).")
     usuario: str = Field(..., description="Login de usuario.")
@@ -164,12 +176,6 @@ class UsuarioResponse(BaseModel):
         if hasattr(value, "nombre"):
             return str(value.nombre)
         return str(value)
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def id(self) -> int:
-        """Alias id para compatibilidad con el frontend."""
-        return self.id_usuario
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -239,8 +245,11 @@ class UsuarioAdminResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador único del usuario.")
-    id_usuario: int | None = Field(default=None, description="Alias para id_usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     id_rol: int | None = Field(default=None, description="Identificador del rol.")
     rol: str = Field(..., description="Nombre del rol asignado.")
     usuario: str = Field(..., description="Login de usuario.")

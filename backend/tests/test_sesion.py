@@ -545,13 +545,13 @@ class TestCicloVidaSesion(IntegrationTestCase):
         """El tope absoluto configurado se fija al crear cada sesión."""
         self.crear_usuario_test(usuario="user_a", password="PasswordSeguro123!")
         login_a = self.client.post("/api/auth/login", json={"usuario": "user_a", "password": "PasswordSeguro123!"})
-        sesion_a = self.db.query(Sesion).filter(Sesion.id_usuario == login_a.json()["usuario"]["id_usuario"]).first()
+        sesion_a = self.db.query(Sesion).filter(Sesion.id_usuario == login_a.json()["usuario"]["id"]).first()
         expira_a = sesion_a.expira_en
 
         settings.session_absolute_timeout_hours = 4
         self.crear_usuario_test(usuario="user_b", password="PasswordSeguro123!")
         login_b = self.client.post("/api/auth/login", json={"usuario": "user_b", "password": "PasswordSeguro123!"})
-        sesion_b = self.db.query(Sesion).filter(Sesion.id_usuario == login_b.json()["usuario"]["id_usuario"]).first()
+        sesion_b = self.db.query(Sesion).filter(Sesion.id_usuario == login_b.json()["usuario"]["id"]).first()
         esperado_b = ahora() + timedelta(hours=4)
         self.db.refresh(sesion_a)
         self.assertEqual(sesion_a.expira_en, expira_a)

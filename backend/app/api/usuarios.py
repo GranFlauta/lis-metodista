@@ -230,8 +230,8 @@ def editar_usuario(
         usuario_db.ci = body.ci.strip()
         campos_cambiados["ci"] = usuario_db.ci
 
-    # Validar correo duplicado si cambia
-    if body.correo is not None:
+    # Validar correo duplicado si cambia. Distinguir null explícito de campo omitido.
+    if "correo" in body.model_fields_set:
         correo_clean = body.correo.strip().lower() if body.correo else None
         if correo_clean != (usuario_db.correo.lower() if usuario_db.correo else None):
             if correo_clean and db.query(Usuario).filter(func.lower(Usuario.correo) == correo_clean, Usuario.id_usuario != id_usuario).first():
@@ -247,13 +247,17 @@ def editar_usuario(
         usuario_db.apellido_paterno = body.apellido_paterno.strip()
         campos_cambiados["apellido_paterno"] = usuario_db.apellido_paterno
 
-    if body.apellido_materno is not None:
-        usuario_db.apellido_materno = body.apellido_materno.strip() if body.apellido_materno else None
-        campos_cambiados["apellido_materno"] = usuario_db.apellido_materno
+    if "apellido_materno" in body.model_fields_set:
+        nuevo_materno = body.apellido_materno.strip() if body.apellido_materno else None
+        if usuario_db.apellido_materno != nuevo_materno:
+            usuario_db.apellido_materno = nuevo_materno
+            campos_cambiados["apellido_materno"] = usuario_db.apellido_materno
 
-    if body.matricula_profesional is not None:
-        usuario_db.matricula_profesional = body.matricula_profesional.strip() if body.matricula_profesional else None
-        campos_cambiados["matricula_profesional"] = usuario_db.matricula_profesional
+    if "matricula_profesional" in body.model_fields_set:
+        nueva_matricula = body.matricula_profesional.strip() if body.matricula_profesional else None
+        if usuario_db.matricula_profesional != nueva_matricula:
+            usuario_db.matricula_profesional = nueva_matricula
+            campos_cambiados["matricula_profesional"] = usuario_db.matricula_profesional
 
     if campos_cambiados:
         registrar_evento_seguridad(

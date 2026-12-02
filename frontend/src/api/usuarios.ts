@@ -4,11 +4,11 @@
  */
 
 import { apiClient } from "./client";
+import { validarIdentidadUsuario, validarListaIdentidades } from "./identidadUsuario";
 import type { RolUsuario } from "../utils/roles";
 
 export interface UsuarioDetalle {
   id: number;
-  id_usuario?: number;
   usuario: string;
   ci: string;
   nombres: string;
@@ -73,27 +73,31 @@ export async function listarUsuariosApi(params: ListarUsuariosParams = {}): Prom
   }
 
   const endpoint = `/api/usuarios${query.toString() ? `?${query.toString()}` : ""}`;
-  return apiClient<UsuarioDetalle[]>(endpoint, { method: "GET" });
+  const usuarios = await apiClient<UsuarioDetalle[]>(endpoint, { method: "GET" });
+  return validarListaIdentidades(usuarios);
 }
 
 export async function crearUsuarioApi(payload: UsuarioCreatePayload): Promise<UsuarioCreadoResponse> {
-  return apiClient<UsuarioCreadoResponse>("/api/usuarios", {
+  const usuario = await apiClient<UsuarioCreadoResponse>("/api/usuarios", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function obtenerUsuarioApi(id: number): Promise<UsuarioDetalle> {
-  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
     method: "GET",
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function editarUsuarioApi(id: number, payload: UsuarioUpdatePayload): Promise<UsuarioDetalle> {
-  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function desactivarUsuarioApi(id: number): Promise<void> {
@@ -119,8 +123,9 @@ export async function cambiarAccesoEscrituraApi(
   habilitada: boolean,
   motivo: string,
 ): Promise<UsuarioDetalle> {
-  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}/acceso-escritura`, {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}/acceso-escritura`, {
     method: "PUT",
     body: JSON.stringify({ habilitada, motivo }),
   });
+  return validarIdentidadUsuario(usuario);
 }

@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator
 from app.core.roles import ROLES
 
 
@@ -99,7 +99,11 @@ class UsuarioDetalleResponse(BaseModel):
     """Representación de usuario en la lista o detalle (sin hash_password ni firma_imagen)."""
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     usuario: str
     ci: str
     nombres: str
