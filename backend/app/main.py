@@ -68,6 +68,26 @@ async def agregar_mediciones(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def encabezados_seguridad_api(request: Request, call_next):
+    """
+    Fase 3: cabeceras de seguridad acotadas a /api/*.
+
+    Se declara después de los otros middleware para quedar en la capa externa y
+    cubrir también los rechazos de origen y las respuestas de error 4xx/5xx
+    generadas por los manejadores de la API. /health queda fuera del alcance.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/api" or path.startswith("/api/"):
+        # Contrato Fase 3: ninguna respuesta de la API se almacena en caché.
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
 @app.get("/health", include_in_schema=False)
 @app.get("/api/health")
 def health() -> dict:
