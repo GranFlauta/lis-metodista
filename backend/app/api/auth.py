@@ -37,6 +37,7 @@ from app.core.errors import (
     SesionExpiradaError,
     ValidacionError,
 )
+from app.core.rate_limit import limitar_login, limitar_renovar
 from app.core.security import (
     check_password_policy,
     create_access_token,
@@ -89,6 +90,7 @@ router = APIRouter(prefix="/api/auth", tags=["Autenticación"])
     response_model=TokenResponse,
     summary="Iniciar sesión (Login)",
     description="Valida credenciales, aplica bloqueo temporal y emite tokens.",
+    dependencies=[Depends(limitar_login)],
 )
 def login(
     login_data: LoginRequest,
@@ -261,6 +263,7 @@ def login(
         "Exige X-LIS-Client: web y un Bearer vigente. Conserva el mismo sub/sid, "
         "emite iat/exp nuevos y no emite ni modifica cookies."
     ),
+    dependencies=[Depends(limitar_renovar)],
 )
 def renovar_access_token(
     request: Request,

@@ -13,6 +13,7 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.core.clock import ahora
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import (
     DebeCambiarPasswordError,
@@ -37,14 +38,18 @@ WHITELIST_CAMBIO_PASSWORD = (
 
 def obtener_ip_cliente(request: Request) -> str | None:
     """
-    Obtiene la IP del cliente usando request.client.host o cabecera x-forwarded-for.
-    Uvicorn (con --proxy-headers) resuelve automáticamente la IP del cliente enviada por Caddy.
+    Obtiene la IP del cliente.
+
+    Fase 3: la fuente normal es el peer de la conexión (request.client.host).
+    X-Forwarded-For sólo se acepta cuando TRUST_PROXY_HEADERS=true, es decir,
+    cuando la app está detrás de un proxy propio que sanea esa cabecera.
     """
-    ip_raw = None
-    if request.client and request.client.host:
-        ip_raw = request.client.host.strip()
-    elif request.headers.get("x-forwarded-for"):
-        ip_raw = request.headers.get("x-forwarded-for", "").strip()
+    ip_raw = request.client.host.strip() if request.client and request.client.host else None
+
+    if settings.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            ip_raw = xff.split(",")[0].strip()
 
     if not ip_raw:
         return None

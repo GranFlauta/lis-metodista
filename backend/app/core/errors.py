@@ -111,6 +111,19 @@ class PasswordDebilError(AppError):
         super().__init__(status.HTTP_422_UNPROCESSABLE_ENTITY, "PASSWORD_DEBIL", mensaje)
 
 
+class DemasiadasPeticionesError(AppError):
+    """Límite de intentos excedido (ventana deslizante en memoria)."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "DEMASIADAS_PETICIONES",
+            "Demasiadas solicitudes. Intente nuevamente más tarde.",
+            extra={"retry_after": retry_after},
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
+
 class CuentaBloqueadaError(AppError):
     def __init__(self, minutos_restantes: int, mensaje: str | None = None) -> None:
         msg = mensaje or f"Cuenta bloqueada por demasiados intentos. Espere {minutos_restantes} minuto(s)."
@@ -161,4 +174,25 @@ def register_error_handlers(app: FastAPI) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"codigo": "VALIDACION", "mensaje": mensaje},
             headers=_headers_error(request, None),
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        """
+        Fase 3: los 500 no controlados también llevan las cabeceras de /api.
+        No se expone el detalle de la excepción al cliente.
+        """
+        headers = _headers_error(request, None)
+        path = request.url.path
+        if path == "/api" or path.startswith("/api/"):
+            headers.update({
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY",
+            })
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"codigo": "ERROR_INTERNO", "mensaje": "Error interno del servidor."},
+            headers=headers,
         )
