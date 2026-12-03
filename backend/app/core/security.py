@@ -23,6 +23,7 @@ import secrets
 import string
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 import jwt
 from pwdlib import PasswordHash
@@ -338,6 +339,26 @@ def decode_access_token(token: str) -> dict[str, Any]:
         )
     except jwt.PyJWTError as exc:
         raise TokenInvalidError("El token de acceso no es válido o está malformado.") from exc
+
+    subject = payload.get("sub")
+    session_id = payload.get("sid")
+    if not isinstance(subject, str) or re.fullmatch(r"[1-9][0-9]*", subject) is None:
+        raise TokenInvalidError("El token contiene un sujeto inválido.")
+    if not isinstance(session_id, str):
+        raise TokenInvalidError("El token contiene una sesión inválida.")
+    try:
+        UUID(session_id)
+    except ValueError as exc:
+        raise TokenInvalidError("El token contiene una sesión inválida.") from exc
+    if payload.get("typ") != "access":
+        raise TokenInvalidError("El tipo de token no es válido.")
+    if "iat" not in payload or "exp" not in payload:
+        raise TokenInvalidError("El token no contiene fechas obligatorias.")
+    for claim in ("iat", "nbf", "exp"):
+        if claim in payload:
+            valor = payload[claim]
+            if type(valor) is not int or valor < 0:
+                raise TokenInvalidError("El token contiene una fecha inválida.")
 
     exp = payload.get("exp")
     if exp is not None and ahora().timestamp() > exp:

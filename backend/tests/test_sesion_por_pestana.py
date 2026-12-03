@@ -19,9 +19,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import jwt
+
 from app.core.clock import ahora, set_simulated_time
 from app.core.config import settings
-from app.core.security import create_access_token, decode_access_token
+from app.core.security import JWT_ALGORITHM, create_access_token, decode_access_token
 from app.models.session import Sesion
 from tests.base import IntegrationTestCase
 
@@ -272,6 +274,23 @@ class TestSesionPorPestana(IntegrationTestCase):
         )
         self.assertEqual(segunda.status_code, 204)
 
+        token_sid_malformado = jwt.encode(
+            {
+                "sub": str(sesion_a.id_usuario),
+                "sid": "not-a-uuid",
+                "typ": "access",
+                "iat": int(ahora().timestamp()),
+                "exp": int((ahora() + timedelta(minutes=5)).timestamp()),
+            },
+            settings.jwt_secret,
+            algorithm=JWT_ALGORITHM,
+        )
+        malformed = self.client.post(
+            "/api/auth/logout",
+            headers={**X_CLIENT, "Authorization": f"Bearer {token_sid_malformado}"},
+        )
+        self.assertEqual(malformed.status_code, 204)
+
         self.db.expire_all()
         self.db.refresh(sesion_a)
         self.db.refresh(sesion_b)
@@ -329,6 +348,13 @@ class TestSesionPorPestana(IntegrationTestCase):
         error_logout = self.client.post("/api/auth/logout")
         self.assertEqual(error_logout.status_code, 400)
         self.assertEqual(error_logout.headers.get("cache-control"), "no-store")
+
+        error_origen = self.client.post(
+            "/api/auth/renovar",
+            headers={"Origin": "https://origen-externo.example"},
+        )
+        self.assertEqual(error_origen.status_code, 403)
+        self.assertEqual(error_origen.headers.get("cache-control"), "no-store")
 
         otro_login = self._login("p9")
         otro_token = otro_login.json()["access_token"]

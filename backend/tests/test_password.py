@@ -4,13 +4,14 @@ Implementa estrictamente PROMPT_FASE_1.md §10 (Casos 1 al 4).
 """
 
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import jwt
 
 from app.core.security import (
     JWT_ALGORITHM,
     TokenInvalidError,
+    TokenExpiredError,
     create_access_token,
     decode_access_token,
     generate_temporary_password,
@@ -153,12 +154,16 @@ class TestPasswordSecurity(unittest.TestCase):
         instante = ahora()
         try:
             set_simulated_time(instante + timedelta(minutes=2))
-            token = create_access_token(subject="1", session_id="sesion", role="BIOQUIMICO")
+            token = create_access_token(
+                subject="1",
+                session_id="123e4567-e89b-12d3-a456-426614174000",
+                role="BIOQUIMICO",
+            )
             self.assertEqual(decode_access_token(token)["sub"], "1")
 
             payload_futuro = {
                 "sub": "1",
-                "sid": "sesion",
+                "sid": "123e4567-e89b-12d3-a456-426614174000",
                 "rol": "BIOQUIMICO",
                 "typ": "access",
                 "iat": int((ahora() + timedelta(seconds=1)).timestamp()),
@@ -169,6 +174,101 @@ class TestPasswordSecurity(unittest.TestCase):
                 decode_access_token(token_futuro)
         finally:
             reset_clock()
+
+    def test_10_jwt_limites_temporales_con_reloj_central(self):
+        """Válido en nbf; expirado exactamente en exp, también con reloj simulado."""
+        instante = datetime(2040, 1, 1, tzinfo=timezone.utc)
+        payload = {
+            "sub": "1", "sid": "123e4567-e89b-12d3-a456-426614174000", "typ": "access",
+            "iat": int(instante.timestamp()),
+            "nbf": int(instante.timestamp()),
+            "exp": int((instante + timedelta(seconds=60)).timestamp()),
+        }
+        token = jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+        try:
+            set_simulated_time(instante)
+            self.assertEqual(decode_access_token(token)["sub"], "1")
+            set_simulated_time(instante + timedelta(seconds=59))
+            self.assertEqual(decode_access_token(token)["sub"], "1")
+            set_simulated_time(instante + timedelta(seconds=60))
+            with self.assertRaises(TokenExpiredError):
+                decode_access_token(token)
+
+            set_simulated_time(instante)
+            payload["nbf"] += 1
+            token = jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+            with self.assertRaises(TokenInvalidError):
+                decode_access_token(token)
+        finally:
+            reset_clock()
+
+    def test_11_jwt_fechas_malformadas_se_rechazan(self):
+        """Fechas malformadas dan token inválido, sin escapar como error interno."""
+        instante = ahora()
+        base = {
+            "sub": "1",
+            "sid": "123e4567-e89b-12d3-a456-426614174000",
+            "typ": "access",
+            "iat": int(instante.timestamp()),
+            "exp": int((instante + timedelta(minutes=5)).timestamp()),
+        }
+        for claim in ("iat", "nbf", "exp"):
+            for valor in (None, "fecha", [], {}, float("inf"), float("nan")):
+                with self.subTest(claim=claim, valor=valor):
+                    token = jwt.encode(
+                        {**base, claim: valor}, settings.jwt_secret,
+                        algorithm=JWT_ALGORITHM,
+                    )
+                    with self.assertRaises(TokenInvalidError):
+                        decode_access_token(token)
+
+    def test_12_jwt_conserva_verificacion_de_firma_y_algoritmo(self):
+        """El ajuste del reloj no permite otra clave ni un algoritmo distinto."""
+        for clave, algoritmo in (
+            ("otra-clave-ficticia-de-prueba-de-32-caracteres", JWT_ALGORITHM),
+            (settings.jwt_secret, "HS512"),
+        ):
+            with self.subTest(algoritmo=algoritmo):
+                token = jwt.encode({"sub": "1"}, clave, algorithm=algoritmo)
+                with self.assertRaises(TokenInvalidError):
+                    decode_access_token(token)
+
+    def test_13_jwt_exige_claims_de_acceso_estrictos(self):
+        """Los claims de identidad y fechas obligatorios no aceptan tipos ambiguos."""
+        instante = ahora()
+        claims = {
+            "sub": "1",
+            "sid": "123e4567-e89b-12d3-a456-426614174000",
+            "typ": "access",
+            "iat": int(instante.timestamp()),
+            "exp": int((instante + timedelta(minutes=5)).timestamp()),
+        }
+        variaciones_invalidas = (
+            {"typ": "refresh"},
+            {"typ": None},
+            {"exp": None},
+            {"exp": "9999999999"},
+            {"iat": True},
+            {"iat": 1.5},
+            {"sub": True},
+            {"sub": 1.0},
+            {"sub": "-1"},
+            {"sid": True},
+            {"sid": "not-a-uuid"},
+        )
+        for cambio in variaciones_invalidas:
+            with self.subTest(cambio=cambio):
+                payload = {**claims, **cambio}
+                token = jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+                with self.assertRaises(TokenInvalidError):
+                    decode_access_token(token)
+
+        for claim in ("sub", "sid", "typ", "iat", "exp"):
+            with self.subTest(claim_ausente=claim):
+                payload = {key: value for key, value in claims.items() if key != claim}
+                token = jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+                with self.assertRaises(TokenInvalidError):
+                    decode_access_token(token)
 
 
 if __name__ == "__main__":

@@ -9,3 +9,7 @@ export function calcularRetrasoRenovacionMs(expiresInSeg: number): number | null
   if (!Number.isFinite(expiresInSeg) || expiresInSeg <= 0) return null;
   return Math.max(1000, Math.floor(expiresInSeg * 500));
 }
+
+export function calcularRetrasoReintentoRenovacionMs(): number {
+  return 30_000;
+}

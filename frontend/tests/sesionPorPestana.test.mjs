@@ -179,6 +179,48 @@ test("Q2: descarta respuestas de una generación anterior y renueva al 50% de ex
   assert.equal(renovacion.calcularRetrasoRenovacionMs(0), null);
   assert.equal(renovacion.calcularRetrasoRenovacionMs(-5), null);
   assert.equal(renovacion.calcularRetrasoRenovacionMs(NaN), null);
+  assert.equal(renovacion.calcularRetrasoReintentoRenovacionMs(), 30_000);
+});
+
+test("Q5: descarta un 401 obsoleto cuyo cuerpo termina tras un nuevo login", async () => {
+  const fetchOriginal = globalThis.fetch;
+  const cuerpo = aplazado();
+  const lecturaIniciada = aplazado();
+  let expiradas = 0;
+  cliente.setOnSessionExpired(() => {
+    expiradas += 1;
+  });
+  globalThis.fetch = async () => ({
+    status: 401,
+    ok: false,
+    statusText: "Unauthorized",
+    json() {
+      lecturaIniciada.resolve();
+      return cuerpo.promise;
+    },
+  });
+
+  try {
+    cliente.setAccessToken("token-sesion-a");
+    cliente.setIdentidadSesion(51);
+    const solicitud = cliente.apiClient("/api/ordenes");
+    await lecturaIniciada.promise;
+
+    generacion.avanzarGeneracionSesion();
+    cliente.setAccessToken("token-sesion-b");
+    cliente.setIdentidadSesion(52);
+    cuerpo.resolve({ codigo: "SESION_EXPIRADA", mensaje: "Vencida" });
+
+    await assert.rejects(solicitud, (error) =>
+      error.codigo === "SESION_GENERACION_OBSOLETA",
+    );
+    assert.equal(cliente.getAccessToken(), "token-sesion-b");
+    assert.equal(cliente.getIdentidadSesion(), 52);
+    assert.equal(expiradas, 0);
+  } finally {
+    limpiarSesionCliente();
+    globalThis.fetch = fetchOriginal;
+  }
 });
 
 // Q3 -------------------------------------------------------------------------

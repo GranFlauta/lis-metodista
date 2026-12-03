@@ -36,7 +36,10 @@ import {
   generacionSesionVigente,
   obtenerGeneracionSesion,
 } from "../../api/generacionSesion";
-import { calcularRetrasoRenovacionMs } from "../../api/renovacionSesion";
+import {
+  calcularRetrasoRenovacionMs,
+  calcularRetrasoReintentoRenovacionMs,
+} from "../../api/renovacionSesion";
 
 const MENSAJE_SESION_CERRADA = "Sesión cerrada o expirada.";
 
@@ -128,6 +131,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, ms);
   }, [detenerRenovacion]);
 
+  const programarReintentoRenovacion = useCallback((generacion: number) => {
+    detenerRenovacion();
+    renovacionTimerRef.current = window.setTimeout(() => {
+      renovacionTimerRef.current = null;
+      if (!generacionSesionVigente(generacion)) return;
+      void renovarSesionRef.current(generacion);
+    }, calcularRetrasoReintentoRenovacionMs());
+  }, [detenerRenovacion]);
+
   const renovarSesion = useCallback(async (generacionEsperada: number) => {
     try {
       const resp = await renovarApi();
@@ -149,8 +161,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // hay reintento de renovación.
       if (err instanceof ApiError && err.status === 401) return;
       setErrorSesion("No se pudo renovar la sesión. Comprueba la conexión e inténtalo de nuevo.");
+      if (err instanceof TypeError) {
+        programarReintentoRenovacion(generacionEsperada);
+      }
     }
-  }, [programarRenovacion]);
+  }, [programarRenovacion, programarReintentoRenovacion]);
 
   renovarSesionRef.current = renovarSesion;
 
@@ -192,8 +207,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       if (heartbeatAbortRef.current === controller) {
         heartbeatAbortRef.current = null;
+        heartbeatInFlightRef.current = false;
       }
-      heartbeatInFlightRef.current = false;
     }
   }, [cerrarSesionLocal]);
 

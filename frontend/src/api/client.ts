@@ -101,6 +101,14 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   const identidadSolicitud = identidadSesion;
   const esLogin = endpoint.includes("/api/auth/login");
   const esLogout = endpoint.includes("/api/auth/logout");
+  const verificarSolicitudVigente = () => {
+    if (
+      !generacionSesionVigente(generacionSolicitud) ||
+      identidadSesion !== identidadSolicitud
+    ) {
+      throw respuestaDeSesionObsoleta();
+    }
+  };
 
   notificarActividad(1);
   try {
@@ -127,12 +135,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
 
     // Descarta respuestas que llegaron después de un login/logout/cierre. La
     // comprobación se hace antes de aplicar cualquier efecto sobre la sesión.
-    if (
-      !generacionSesionVigente(generacionSolicitud) ||
-      identidadSesion !== identidadSolicitud
-    ) {
-      throw respuestaDeSesionObsoleta();
-    }
+    verificarSolicitudVigente();
 
     if (response.status === 204) {
       return undefined as unknown as T;
@@ -149,6 +152,8 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       } catch {
         errorData.mensaje = response.statusText || `Error HTTP ${response.status}`;
       }
+
+      verificarSolicitudVigente();
 
       // 403 DEBE_CAMBIAR_PASSWORD: sólo actúa sobre la sesión que originó la solicitud.
       if (response.status === 403 && errorData.codigo === "DEBE_CAMBIAR_PASSWORD") {
@@ -168,7 +173,9 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
     }
 
-    return await (responseType === "blob" ? response.blob() : response.json()) as T;
+    const data = await (responseType === "blob" ? response.blob() : response.json()) as T;
+    verificarSolicitudVigente();
+    return data;
   } finally {
     notificarActividad(-1);
   }
