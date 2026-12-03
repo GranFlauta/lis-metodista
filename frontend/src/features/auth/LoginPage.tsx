@@ -2,13 +2,13 @@
  * Pantalla de Inicio de Sesión (Login).
  * PROMPT_FASE_1.md §9.
  *
- * Fase 2 (C11): el formulario de credenciales nunca se oculta por el hecho de
- * que exista una sesión en el contexto. Si hay sesión activa se ofrece cerrarla
- * y el formulario queda vacío al desmontarse por cambio de clave.
+ * Fase 2B: el arranque siempre muestra el formulario vacío. Si ya existe un
+ * usuario en memoria dentro de la SPA se redirige al panel; nunca se anuncia
+ * una sesión activa ni se ofrece cerrarla desde aquí.
  */
 
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthProvider";
 import { ApiError } from "../../api/client";
 import { MarcaLaboratorio, CargaLaboratorio } from "../../components/MarcaLaboratorio";
@@ -131,19 +131,11 @@ const FormularioLogin: React.FC = () => {
 };
 
 export const LoginPage: React.FC = () => {
-  const { usuario, logout, cargando } = useAuth();
-  const [cerrandoSesion, setCerrandoSesion] = useState<boolean>(false);
+  const { usuario, cargando } = useAuth();
 
+  // Dentro de la misma SPA, un usuario en memoria no vuelve a ver el login.
+  if (usuario) return <Navigate to="/" replace />;
   if (cargando) return <CargaLaboratorio pantalla mensaje="Preparando el acceso al laboratorio…" />;
-
-  const handleCerrarSesionActiva = async () => {
-    setCerrandoSesion(true);
-    try {
-      await logout();
-    } finally {
-      setCerrandoSesion(false);
-    }
-  };
 
   return (
     <div className="lis-login-container lis-login-screen">
@@ -155,25 +147,7 @@ export const LoginPage: React.FC = () => {
           <img className="lis-hospital-login-logo" src="/branding/logo-metodista.svg" alt="Hospital Metodista" />
         </div>
 
-        {usuario && (
-          <div className="lis-alert lis-alert-info" role="status">
-            <span>
-              Hay una sesión activa como {usuario.nombres} {usuario.apellido_paterno}.
-            </span>
-            <button
-              type="button"
-              className="lis-btn lis-btn-secondary lis-btn-sm"
-              onClick={handleCerrarSesionActiva}
-              disabled={cerrandoSesion}
-            >
-              {cerrandoSesion ? "Cerrando sesión…" : "Cerrar sesión"}
-            </button>
-          </div>
-        )}
-
-        {/* La clave cambia al pasar de sesión activa a sin sesión (y viceversa),
-            de modo que el formulario se remonta vacío tras un logout. */}
-        <FormularioLogin key={usuario ? `sesion-${usuario.id}` : "sin-sesion"} />
+        <FormularioLogin />
 
         <div className="lis-login-footer">
           <Icono nombre="candado" size={14} /><small>Acceso para personal autorizado del laboratorio</small>

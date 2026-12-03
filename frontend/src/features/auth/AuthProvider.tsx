@@ -1,37 +1,44 @@
 /**
- * Contexto y Proveedor de Autenticación para el sistema LIS.
- * Implementa estrictamente PROMPT_FASE_1.md §9 y PROMPT_FASE_3_5_CORRECCIONES.md T5:
- * - Token en memoria (sin storage).
- * - F5 restaura la sesión llamando a POST /api/auth/refresh.
- * - Latido según config_sesion (defecto 30 s).
- * - Detección de actividad real del usuario (pointerdown, keydown, wheel, touchstart, mousemove con throttle 5s).
- * - Envío inmediato de latido al volver la pestaña al primer plano (visibilitychange).
- * - Banner de aviso previo de inactividad (< 120 s) con botón "Seguir conectado".
- * - Ante 401 SESION_EXPIRADA o expiración de inactividad, vuelve al login con mensaje claro.
+ * Contexto y Proveedor de Autenticación (Fase 2B: sesión por pestaña).
+ *
+ * - El token vive sólo en memoria; no se restaura desde storage ni cookies.
+ * - El arranque siempre muestra /login (no hay refresh ni /me inicial).
+ * - Cualquier 401 autenticado cierra la sesión local y avisa al usuario.
+ * - La renovación se programa al ~50% de `expires_in` y se descarta si la
+ *   generación de sesión cambió.
+ * - El latido usa el Bearer en memoria, es abortable y descarta respuestas de
+ *   una generación anterior.
+ * - El logout limpia el estado local de inmediato y envía /logout en segundo
+ *   plano (con timeout de 5 s en `logoutApi`).
  */
 
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
 import {
-  getMeApi,
   heartbeatApi,
   loginApi,
   logoutApi,
-  refreshApi,
+  renovarApi,
   LoginPayload,
   TokenResponse,
   UsuarioAutenticado,
   ConfigSesionResumen,
 } from "../../api/auth";
 import {
-  cancelarRefrescoEnCurso,
+  getAccessToken,
   setAccessToken,
   setIdentidadSesion,
   setOnMustChangePassword,
   setOnSessionExpired,
   ApiError,
 } from "../../api/client";
-import { avanzarGeneracionSesion } from "../../api/generacionSesion";
-import { publicarEventoSesion, suscribirEventosSesion } from "./canalSesion";
+import {
+  avanzarGeneracionSesion,
+  generacionSesionVigente,
+  obtenerGeneracionSesion,
+} from "../../api/generacionSesion";
+import { calcularRetrasoRenovacionMs } from "../../api/renovacionSesion";
+
+const MENSAJE_SESION_CERRADA = "Sesión cerrada o expirada.";
 
 interface AuthContextType {
   usuario: UsuarioAutenticado | null;
@@ -55,7 +62,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [usuario, setUsuario] = useState<UsuarioAutenticado | null>(null);
-  const [cargando, setCargando] = useState<boolean>(true);
+  // Sin restauración al arrancar: nunca se consulta /me ni se refresca.
+  const cargando = false;
   const [errorSesion, setErrorSesion] = useState<string | null>(null);
 
   const [configSesion, setConfigSesion] = useState<ConfigSesionResumen>(CONFIG_SESION_DEFECTO);
@@ -63,78 +71,141 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const heartbeatIntervalRef = useRef<number | null>(null);
   const heartbeatInFlightRef = useRef<boolean>(false);
+  const heartbeatAbortRef = useRef<AbortController | null>(null);
   const actividadPendienteRef = useRef<boolean>(false);
   const ultimoMouseMoveRef = useRef<number>(0);
-  const ultimaVerificacionVisibilidadRef = useRef<number>(0);
+  const renovacionTimerRef = useRef<number | null>(null);
+  const renovarSesionRef = useRef<(generacion: number) => Promise<void>>(async () => {});
+
+  const detenerRenovacion = useCallback(() => {
+    if (renovacionTimerRef.current !== null) {
+      window.clearTimeout(renovacionTimerRef.current);
+      renovacionTimerRef.current = null;
+    }
+  }, []);
 
   const detenerLatido = useCallback(() => {
     if (heartbeatIntervalRef.current !== null) {
       window.clearInterval(heartbeatIntervalRef.current);
       heartbeatIntervalRef.current = null;
     }
+    if (heartbeatAbortRef.current) {
+      heartbeatAbortRef.current.abort();
+      heartbeatAbortRef.current = null;
+    }
+    heartbeatInFlightRef.current = false;
   }, []);
 
   const limpiarEstadoLocal = useCallback(() => {
+    detenerRenovacion();
     detenerLatido();
     setAccessToken(null);
     setIdentidadSesion(null);
     setUsuario(null);
     setSegundosRestantesInactividad(null);
     actividadPendienteRef.current = false;
-  }, [detenerLatido]);
+  }, [detenerRenovacion, detenerLatido]);
 
-  // Cierre forzado local (expiración, cambio de identidad o evento de otra
-  // pestaña). Nunca llama al logout del backend ni conserva la generación.
+  // Cierre forzado local: incrementa la generación para invalidar respuestas
+  // en vuelo y nunca llama al logout del backend.
   const cerrarSesionLocal = useCallback((mensajeExpiracion?: string) => {
     avanzarGeneracionSesion();
-    cancelarRefrescoEnCurso();
     limpiarEstadoLocal();
     if (mensajeExpiracion) {
       setErrorSesion(mensajeExpiracion);
     }
   }, [limpiarEstadoLocal]);
 
-  // Serialize heartbeats so an activity signal is not lost behind an automatic ping.
+  const programarRenovacion = useCallback((expiresInSeg: number, generacion: number) => {
+    detenerRenovacion();
+    const ms = calcularRetrasoRenovacionMs(expiresInSeg);
+    if (ms === null) return;
+
+    renovacionTimerRef.current = window.setTimeout(() => {
+      renovacionTimerRef.current = null;
+      if (!generacionSesionVigente(generacion)) return;
+      void renovarSesionRef.current(generacion);
+    }, ms);
+  }, [detenerRenovacion]);
+
+  const renovarSesion = useCallback(async (generacionEsperada: number) => {
+    try {
+      const resp = await renovarApi();
+      if (!generacionSesionVigente(generacionEsperada)) return;
+      if (resp.config_sesion) {
+        setConfigSesion(resp.config_sesion);
+      }
+      programarRenovacion(resp.expires_in, generacionEsperada);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiError &&
+        (err.codigo === "SESION_GENERACION_OBSOLETA" ||
+          err.codigo === "SESION_IDENTIDAD_DISTINTA")
+      ) {
+        return;
+      }
+      if (!generacionSesionVigente(generacionEsperada)) return;
+      // En un 401 el cliente HTTP ya cerró la sesión y avisó al usuario; no
+      // hay reintento de renovación.
+      if (err instanceof ApiError && err.status === 401) return;
+      setErrorSesion("No se pudo renovar la sesión. Comprueba la conexión e inténtalo de nuevo.");
+    }
+  }, [programarRenovacion]);
+
+  renovarSesionRef.current = renovarSesion;
+
+  // Latido serializado: una señal de actividad no se pierde detrás del ping
+  // automático, y cada respuesta se descarta si cambió la generación.
   const ejecutarLatido = useCallback(async (forzarActividad: boolean = false) => {
     actividadPendienteRef.current = actividadPendienteRef.current || forzarActividad;
     if (heartbeatInFlightRef.current) return;
 
+    const generacion = obtenerGeneracionSesion();
+    const controller = new AbortController();
+    heartbeatAbortRef.current = controller;
     heartbeatInFlightRef.current = true;
+
     try {
       do {
         const huboActividad = actividadPendienteRef.current;
         actividadPendienteRef.current = false;
-        const resp = await heartbeatApi(huboActividad);
+        const resp = await heartbeatApi(huboActividad, controller.signal);
+        if (!generacionSesionVigente(generacion)) return;
         setErrorSesion(null);
         setSegundosRestantesInactividad(resp.segundos_restantes_inactividad);
-        if (resp.intervalo_latido_seg && resp.intervalo_latido_seg !== configSesion.intervalo_latido_seg) {
-          setConfigSesion((prev) => ({
-            ...prev,
-            intervalo_latido_seg: resp.intervalo_latido_seg,
-          }));
+        if (resp.intervalo_latido_seg) {
+          setConfigSesion((prev) =>
+            prev.intervalo_latido_seg === resp.intervalo_latido_seg
+              ? prev
+              : { ...prev, intervalo_latido_seg: resp.intervalo_latido_seg },
+          );
         }
-      } while (actividadPendienteRef.current);
+      } while (actividadPendienteRef.current && generacionSesionVigente(generacion));
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
+      if (!generacionSesionVigente(generacion)) return;
       if (err instanceof ApiError && err.codigo === "SESION_EXPIRADA") {
-        cerrarSesionLocal("Tu sesión expiró por inactividad o cierre de la aplicación.");
-      } else {
+        cerrarSesionLocal(MENSAJE_SESION_CERRADA);
+      } else if (!(err instanceof ApiError && err.status === 401)) {
         setErrorSesion("No se pudo verificar la sesión. Comprueba la conexión e inténtalo de nuevo.");
       }
     } finally {
+      if (heartbeatAbortRef.current === controller) {
+        heartbeatAbortRef.current = null;
+      }
       heartbeatInFlightRef.current = false;
     }
-  }, [configSesion.intervalo_latido_seg, cerrarSesionLocal]);
+  }, [cerrarSesionLocal]);
 
-  // Iniciar ciclo de latidos periódicos
-  const iniciarLatido = useCallback((intervaloSeg: number) => {
+  const iniciarLatido = useCallback((intervaloSeg: number, generacion: number) => {
     detenerLatido();
     const ms = Math.max(10, intervaloSeg) * 1000;
     heartbeatIntervalRef.current = window.setInterval(() => {
-      ejecutarLatido(false);
+      if (!generacionSesionVigente(generacion)) return;
+      void ejecutarLatido(false);
     }, ms);
   }, [detenerLatido, ejecutarLatido]);
 
-  // Botón "Seguir conectado" del aviso de inactividad
   const seguirConectado = useCallback(async () => {
     await ejecutarLatido(true);
   }, [ejecutarLatido]);
@@ -151,68 +222,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const registrarMouseMove = () => {
-      const ahoraMs = Date.now();
-      if (ahoraMs - ultimoMouseMoveRef.current >= 1000) {
-        ultimoMouseMoveRef.current = ahoraMs;
-        void ejecutarLatido(true);
-      }
-    };
-
     window.addEventListener("pointerdown", registrarActividad, { passive: true });
     window.addEventListener("keydown", registrarActividad, { passive: true });
     window.addEventListener("wheel", registrarActividad, { passive: true });
     window.addEventListener("touchstart", registrarActividad, { passive: true });
-    window.addEventListener("mousemove", registrarMouseMove, { passive: true });
+    window.addEventListener("mousemove", registrarActividad, { passive: true });
 
     return () => {
       window.removeEventListener("pointerdown", registrarActividad);
       window.removeEventListener("keydown", registrarActividad);
       window.removeEventListener("wheel", registrarActividad);
       window.removeEventListener("touchstart", registrarActividad);
-      window.removeEventListener("mousemove", registrarMouseMove);
+      window.removeEventListener("mousemove", registrarActividad);
     };
   }, [usuario, ejecutarLatido]);
 
-  // 2. Al volver la pestaña a primer plano, verificar /me (máx. cada 5 s).
-  //    El interceptor renueva ante 401 y fuerza el cierre ante un 409 de
-  //    identidad, sin confiar en una respuesta de refresh aislada.
-  useEffect(() => {
-    if (!usuario) return;
-
-    const manejarVisibilidad = () => {
-      if (document.visibilityState !== "visible") return;
-      const ahoraMs = Date.now();
-      if (ahoraMs - ultimaVerificacionVisibilidadRef.current < 5000) return;
-      ultimaVerificacionVisibilidadRef.current = ahoraMs;
-      void getMeApi().catch(() => {
-        // El interceptor HTTP ya cierra la sesión ante 401 definitivo o 409.
-      });
-    };
-
-    document.addEventListener("visibilitychange", manejarVisibilidad);
-    return () => {
-      document.removeEventListener("visibilitychange", manejarVisibilidad);
-    };
-  }, [usuario]);
-
-  // 3. Temporizador de latido reactivo al usuario y al intervalo configurado
+  // 2. Temporizador de latido reactivo al usuario y al intervalo configurado.
   useEffect(() => {
     if (!usuario) {
       detenerLatido();
       return;
     }
 
-    iniciarLatido(configSesion.intervalo_latido_seg);
-    // Ejecutar un latido inicial al entrar
-    ejecutarLatido(false);
+    const generacion = obtenerGeneracionSesion();
+    iniciarLatido(configSesion.intervalo_latido_seg, generacion);
+    void ejecutarLatido(false);
 
     return () => {
       detenerLatido();
     };
   }, [usuario, configSesion.intervalo_latido_seg, iniciarLatido, ejecutarLatido, detenerLatido]);
 
-  // 4. Cuenta regresiva basada en el tiempo restante informado por el backend.
+  // 3. Cuenta regresiva basada en el tiempo restante informado por el backend.
   useEffect(() => {
     if (!usuario || segundosRestantesInactividad === null || segundosRestantesInactividad <= 0) return;
     const timer = window.setTimeout(() => {
@@ -229,48 +270,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [usuario, segundosRestantesInactividad, ejecutarLatido]);
 
-  // 5. Inicialización de sesión: refresh + /me obligatorio. Si /me falla no se
-  //    fabrica una sesión a partir de la respuesta de refresh (C10).
-  useEffect(() => {
-    let montado = true;
-
-    async function inicializarSesion() {
-      try {
-        const tokenResp = await refreshApi();
-        if (!montado) return;
-
-        if (tokenResp.config_sesion) {
-          setConfigSesion(tokenResp.config_sesion);
-        }
-
-        const perfil = await getMeApi();
-        if (!montado) return;
-
-        setIdentidadSesion(perfil.id);
-        setUsuario(perfil);
-      } catch {
-        if (montado) {
-          cerrarSesionLocal();
-        }
-      } finally {
-        if (montado) {
-          setCargando(false);
-        }
-      }
-    }
-
-    inicializarSesion();
-
-    return () => {
-      montado = false;
-      detenerLatido();
-    };
-  }, [detenerLatido, cerrarSesionLocal]);
-
-  // 6. Suscribir callbacks del interceptor del cliente HTTP
+  // 4. Callbacks del cliente HTTP: 401 cierra local; 403 marca cambio de clave.
   useEffect(() => {
     setOnSessionExpired(() => {
-      cerrarSesionLocal("Tu sesión expiró por inactividad o cierre de la aplicación.");
+      cerrarSesionLocal(MENSAJE_SESION_CERRADA);
     });
 
     setOnMustChangePassword(() => {
@@ -278,23 +281,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [cerrarSesionLocal]);
 
-  // 7. Canal de sesión entre pestañas. Sólo login/logout explícitos emiten.
+  // 5. Limpieza al desmontar el proveedor.
   useEffect(() => {
-    return suscribirEventosSesion((evento) => {
-      cerrarSesionLocal(
-        evento.tipo === "login"
-          ? "La sesión se inició en otra pestaña. Vuelve a iniciar sesión."
-          : "La sesión se cerró en otra pestaña.",
-      );
-    });
-  }, [cerrarSesionLocal]);
+    return () => {
+      detenerRenovacion();
+      detenerLatido();
+    };
+  }, [detenerRenovacion, detenerLatido]);
 
   const login = async (payload: LoginPayload): Promise<TokenResponse> => {
     setErrorSesion(null);
-    // Una nueva generación invalida cualquier refresh anterior en curso.
-    avanzarGeneracionSesion();
-    cancelarRefrescoEnCurso();
+    const generacionLogin = avanzarGeneracionSesion();
+    detenerRenovacion();
+    detenerLatido();
+
     const resp = await loginApi(payload);
+    if (!generacionSesionVigente(generacionLogin)) {
+      throw new ApiError(
+        409,
+        "SESION_GENERACION_OBSOLETA",
+        "La respuesta de login pertenece a una sesión anterior.",
+      );
+    }
     if (resp.config_sesion) {
       setConfigSesion(resp.config_sesion);
     }
@@ -303,20 +311,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       debe_cambiar_password: resp.debe_cambiar_password,
     };
     setUsuario(usuarioAuth);
-    publicarEventoSesion("login");
+    programarRenovacion(resp.expires_in, generacionLogin);
     return resp;
   };
 
-  const logout = async (): Promise<void> => {
-    try {
-      await logoutApi();
-    } finally {
-      avanzarGeneracionSesion();
-      cancelarRefrescoEnCurso();
-      limpiarEstadoLocal();
-      publicarEventoSesion("logout");
-    }
-  };
+  const logout = useCallback(async (): Promise<void> => {
+    const token = getAccessToken();
+    // Limpieza y navegación inmediatas: no se espera al backend.
+    avanzarGeneracionSesion();
+    limpiarEstadoLocal();
+    setErrorSesion(null);
+    void logoutApi(token);
+  }, [limpiarEstadoLocal]);
 
   const marcarPasswordCambiado = () => {
     setUsuario((prev) => (prev ? { ...prev, debe_cambiar_password: false } : null));
