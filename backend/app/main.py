@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from time import perf_counter
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -7,6 +8,7 @@ from app.api import auth, catalogo, estadisticas, informes, ordenes, pacientes, 
 from app.api import consulta, trazabilidad
 from app.core.config import docs_enabled_for_mode, settings
 from app.core.errors import register_error_handlers
+from app.core.timing import construir_server_timing
 
 docs_enabled = docs_enabled_for_mode(settings.enable_docs, settings.modo_produccion)
 METODOS_CON_ORIGEN = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -56,8 +58,20 @@ async def rechazar_origen_externo(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def agregar_mediciones(request: Request, call_next):
+    inicio = perf_counter()
+    response = await call_next(request)
+    response.headers["Server-Timing"] = construir_server_timing(
+        request, (perf_counter() - inicio) * 1000,
+    )
+    return response
+
+
+@app.get("/health", include_in_schema=False)
 @app.get("/api/health")
 def health() -> dict:
+    """Vitalidad del proceso; no certifica conectividad ni revisión de la BD."""
     return {"status": "ok"}
 
 

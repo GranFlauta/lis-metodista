@@ -325,7 +325,7 @@ def create_access_token(
 def decode_access_token(token: str) -> dict[str, Any]:
     """
     Decodifica y valida un token de acceso JWT.
-    Verifica firma con settings.jwt_secret y comprueba expiración usando ahora().
+    Verifica firma con settings.jwt_secret y las fechas JWT usando ahora().
     """
     if not token:
         raise TokenInvalidError("El token no puede estar vacío.")
@@ -335,7 +335,9 @@ def decode_access_token(token: str) -> dict[str, Any]:
             token,
             settings.jwt_secret,
             algorithms=[JWT_ALGORITHM],
-            options={"verify_exp": False},
+            # PyJWT usa el reloj real para estas fechas. Se validan abajo con
+            # el mismo reloj central que emite los tokens y controla la sesión.
+            options={"verify_exp": False, "verify_iat": False, "verify_nbf": False},
         )
     except jwt.PyJWTError as exc:
         raise TokenInvalidError("El token de acceso no es válido o está malformado.") from exc
@@ -352,16 +354,24 @@ def decode_access_token(token: str) -> dict[str, Any]:
         raise TokenInvalidError("El token contiene una sesión inválida.") from exc
     if payload.get("typ") != "access":
         raise TokenInvalidError("El tipo de token no es válido.")
+
     if "iat" not in payload or "exp" not in payload:
         raise TokenInvalidError("El token no contiene fechas obligatorias.")
+
+    fechas: dict[str, int] = {}
     for claim in ("iat", "nbf", "exp"):
         if claim in payload:
             valor = payload[claim]
             if type(valor) is not int or valor < 0:
                 raise TokenInvalidError("El token contiene una fecha inválida.")
+            fechas[claim] = valor
 
-    exp = payload.get("exp")
-    if exp is not None and ahora().timestamp() > exp:
+    instante = ahora().timestamp()
+    if "iat" in fechas and fechas["iat"] > instante:
+        raise TokenInvalidError("El token fue emitido en el futuro.")
+    if "nbf" in fechas and fechas["nbf"] > instante:
+        raise TokenInvalidError("El token aún no es válido.")
+    if "exp" in fechas and instante >= fechas["exp"]:
         raise TokenExpiredError("El token de acceso ha expirado.")
 
     return payload

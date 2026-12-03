@@ -357,6 +357,8 @@ class InformePDFTests(unittest.TestCase):
         documento["estudios"][0]["observaciones"] = "\n".join(
             f"Nota ficticia {indice:02d}" for indice in range(35)
         )
+        html = renderizar_html_informe(documento)
+        self.assertIn(">Química</h2>", html)
         pdf_bytes = generar_informe_pdf(documento)
 
         with pdfium.PdfDocument(pdf_bytes) as pdf:
@@ -366,12 +368,16 @@ class InformePDFTests(unittest.TestCase):
                 pagina = pdf[indice]
                 texto = pagina.get_textpage()
                 try:
-                    textos.append(texto.get_text_range())
+                    contenido = texto.get_text_range()
+                    self.assertIn("LIC. Bioquímico de Prueba", contenido)
+                    textos.append(contenido)
                 finally:
                     texto.close()
                     pagina.close()
 
-        self.assertIn("Química", textos[0])
+        # La plantilla aprobada aplica text-transform: uppercase a .study-title:
+        # el contenido "Química" se conserva, pero el PDF lo imprime en mayúsculas.
+        self.assertIn("QUÍMICA", textos[0])
         self.assertIn("Parámetro clínico 0", textos[0])
         self.assertIn("Nota ficticia 00", textos[0])
         self.assertNotIn("Nota ficticia 34", textos[0])
@@ -402,19 +408,40 @@ class InformePDFTests(unittest.TestCase):
                 texto.close()
                 pagina.close()
         contenido_total = "\n".join(textos)
+        self.assertIn("Parámetro clínico 0", contenido_total)
+        self.assertIn("Parámetro clínico 89", contenido_total)
+        self.assertIn("Parámetro clínico 89", textos[-1])
         for indice in range(90):
             self.assertRegex(contenido_total, rf"Parámetro clínico {indice}(?!\d)")
 
     def test_marca_no_aprobado_se_genera_solo_para_preliminares(self):
-        preliminar = renderizar_html_informe(documento_aprobado(False))
-        aprobado = renderizar_html_informe(documento_aprobado(True))
+        documento_preliminar = documento_aprobado(False)
+        documento_oficial = documento_aprobado(True)
+        preliminar = renderizar_html_informe(documento_preliminar)
+        aprobado = renderizar_html_informe(documento_oficial)
         self.assertIn("marca-agua-no-aprobado.svg", preliminar)
         self.assertIn("NO APROBADO", preliminar)
         marca_agua = (ASSETS_DIR / "marca-agua-no-aprobado.svg").read_text()
-        self.assertIn("NO OFICIAL", marca_agua)
         self.assertIn("NO APROBADO", marca_agua)
+        self.assertNotIn("NO OFICIAL", marca_agua)
         self.assertNotIn("marca-agua-no-aprobado.svg", aprobado)
+        self.assertNotIn("DOCUMENTO PRELIMINAR · NO APROBADO", aprobado)
         self.assertIn("marca-agua-institucional.svg", aprobado)
+
+        textos = {}
+        documentos = (("preliminar", documento_preliminar), ("oficial", documento_oficial))
+        for etiqueta, documento in documentos:
+            with pdfium.PdfDocument(generar_informe_pdf(documento)) as pdf:
+                pagina = pdf[0]
+                texto = pagina.get_textpage()
+                try:
+                    textos[etiqueta] = texto.get_text_range()
+                finally:
+                    texto.close()
+                    pagina.close()
+        for marca in ("NO APROBADO", "DOCUMENTO PRELIMINAR · NO APROBADO"):
+            self.assertIn(marca, textos["preliminar"])
+            self.assertNotIn(marca, textos["oficial"])
 
     def test_resultado_largo_se_divide_en_paginas_letter(self):
         documento = documento_aprobado(True, filas=100)
@@ -481,14 +508,18 @@ class InformePDFTests(unittest.TestCase):
     def test_vista_previa_entrega_imagenes_carta_sin_pdf(self):
         vista = generar_vista_previa(documento_aprobado(False))
         self.assertEqual(vista["formato"], "Carta")
+        self.assertNotIn("pdf", vista)
         self.assertEqual(len(vista["paginas"]), 1)
         pagina = vista["paginas"][0]
-        self.assertEqual((pagina["ancho"], pagina["alto"]), (918, 1188))
+        self.assertNotIn("pdf", pagina)
+        # Carta mide 612×792 pt; scale=2 rasteriza a 144 dpi (1224×1584 px).
+        self.assertEqual((pagina["ancho"], pagina["alto"]), (1224, 1584))
         self.assertTrue(pagina["imagen"].startswith("data:image/png;base64,"))
         contenido = base64.b64decode(pagina["imagen"].split(",", 1)[1])
         self.assertFalse(contenido.startswith(b"%PDF"))
         with Image.open(BytesIO(contenido)) as imagen:
-            self.assertEqual(imagen.size, (918, 1188))
+            self.assertEqual(imagen.format, "PNG")
+            self.assertEqual(imagen.size, (1224, 1584))
 
     def test_no_se_puede_aprobar_desde_el_cuerpo_de_vista_previa(self):
         with self.assertRaises(ValidationError):

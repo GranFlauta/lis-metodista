@@ -16,10 +16,11 @@ TIPOS = RAIZ / "frontend/src/api/generated/captura.ts"
 
 
 class TestContratoOpenAPI(unittest.TestCase):
-    def test_docs_habilitados_en_local_y_desactivados_en_produccion_por_defecto(self) -> None:
-        self.assertTrue(docs_enabled_for_mode(False, False))
-        self.assertFalse(docs_enabled_for_mode(False, True))
-        self.assertTrue(docs_enabled_for_mode(True, True))
+    def test_docs_requieren_habilitacion_explicita_segun_d35_01(self) -> None:
+        for produccion in (False, True):
+            for habilitada in (False, True):
+                with self.subTest(produccion=produccion, habilitada=habilitada):
+                    self.assertEqual(docs_enabled_for_mode(habilitada, produccion), habilitada)
 
     def ejecutar_check(self, destino: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(

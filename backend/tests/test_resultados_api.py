@@ -452,27 +452,55 @@ class TestResultadosAPI(IntegrationTestCase):
     # Test 6: Validaciones cualitativas (SELECCION, TEXTO, RECUENTO, FECHA)
     # -------------------------------------------------------------------------
     def test_06_validaciones_cualitativas(self) -> None:
-        """6. SELECCION fuera de opciones → 400; TEXTO > 500 y RECUENTO > 50 → 400; FECHA futura o inválida → 400."""
+        """6. Selección cerrada, límites de texto/recuento y fechas: rechazo 400 sin persistencia parcial."""
         id_orden = self.crear_orden_test(["EGO", "INMUNOSEROLOGIA"], grupos_inmuno=["HCG"])
 
-        # SELECCION inválida
-        r_sel = self.client.put(f"/api/ordenes/{id_orden}/resultados", json={"valores": {"NITRITOS": "Invalido"}}, headers=self.bio_headers)
-        self.assertEqual(r_sel.status_code, 400)
+        self.db.expire_all()
+        estado_inicial = (
+            self.db.query(Orden)
+            .filter(Orden.id_orden == id_orden)
+            .one()
+            .estado_trabajo
+        )
+        self.assertEqual(estado_inicial, "INCOMPLETO")
 
-        # TEXTO > 500
-        r_txt = self.client.put(f"/api/ordenes/{id_orden}/resultados", json={"valores": {"CRISTALES": "A" * 501}}, headers=self.bio_headers)
-        self.assertEqual(r_txt.status_code, 400)
+        # HCG es selección cerrada de Inmunoserología; EGO QUÍMICO admite texto
+        # libre editable (UX §3), por eso NITRITOS ya no prueba opciones cerradas.
+        casos = (
+            ("seleccion_cerrada_hcg", {"HCG": "Invalido"}),
+            ("texto_largo_cristales", {"CRISTALES": "A" * 501}),
+            ("recuento_largo_leucocitos", {"LEUCOCITOS": "A" * 51}),
+            ("fecha_invalida_hcg_fum", {"HCG_FUM": "fecha_mala"}),
+            ("fecha_futura_hcg_fum", {"HCG_FUM": "2099-01-01"}),
+        )
+        for nombre, valores in casos:
+            with self.subTest(caso=nombre):
+                respuesta = self.client.put(
+                    f"/api/ordenes/{id_orden}/resultados",
+                    json={"valores": valores},
+                    headers=self.bio_headers,
+                )
+                self.assertEqual(respuesta.status_code, 400, respuesta.text)
 
-        # RECUENTO > 50
-        r_rec = self.client.put(f"/api/ordenes/{id_orden}/resultados", json={"valores": {"LEUCOCITOS": "A" * 51}}, headers=self.bio_headers)
-        self.assertEqual(r_rec.status_code, 400)
+        # Un valor válido junto a uno inválido no debe escribir el valor válido.
+        with self.subTest(caso="payload_mixto_sin_persistencia_parcial"):
+            mixta = self.client.put(
+                f"/api/ordenes/{id_orden}/resultados",
+                json={"valores": {"DENSIDAD": "1020", "HCG": "Invalido"}},
+                headers=self.bio_headers,
+            )
+            self.assertEqual(mixta.status_code, 400, mixta.text)
 
-        # FECHA futura o inválida
-        r_fec_inv = self.client.put(f"/api/ordenes/{id_orden}/resultados", json={"valores": {"HCG_FUM": "fecha_mala"}}, headers=self.bio_headers)
-        self.assertEqual(r_fec_inv.status_code, 400)
-
-        r_fec_fut = self.client.put(f"/api/ordenes/{id_orden}/resultados", json={"valores": {"HCG_FUM": "2099-01-01"}}, headers=self.bio_headers)
-        self.assertEqual(r_fec_fut.status_code, 400)
+        self.db.expire_all()
+        filas = (
+            self.db.query(ResultadoBorrador)
+            .join(OrdenEstudio)
+            .filter(OrdenEstudio.id_orden == id_orden)
+            .count()
+        )
+        self.assertEqual(filas, 0, "Ningún rechazo debe persistir resultados.")
+        orden_db = self.db.query(Orden).filter(Orden.id_orden == id_orden).one()
+        self.assertEqual(orden_db.estado_trabajo, estado_inicial)
 
     # -------------------------------------------------------------------------
     # Test 7: Validación de claves y parámetros CALCULADOS

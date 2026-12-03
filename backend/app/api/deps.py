@@ -24,6 +24,7 @@ from app.core.roles import CLINICAL_ROLES, WORKING_ROLES, SUPERVISOR_ROLES, role
 from app.models.session import LogSeguridad, Sesion
 from app.models.user import Usuario
 from app.services.session_policy import validar_sesion_vigente
+from app.core.timing import iniciar_medicion, registrar_duracion
 
 # Rutas exentas de bloqueo cuando debe_cambiar_password = TRUE (§6.1)
 WHITELIST_CAMBIO_PASSWORD = (
@@ -95,6 +96,14 @@ def require_auth(
     4. La actividad humana se registra únicamente mediante heartbeat autenticado.
     5. Si debe_cambiar_password y la ruta no está en whitelist -> 403 DEBE_CAMBIAR_PASSWORD.
     """
+    inicio = iniciar_medicion()
+    try:
+        return _autenticar_usuario(request, db)
+    finally:
+        registrar_duracion(request, "auth", inicio)
+
+
+def _autenticar_usuario(request: Request, db: Session) -> Usuario:
     auth_header = request.headers.get("authorization")
     if not auth_header or not auth_header.lower().startswith("bearer "):
         raise SesionExpiradaError("Cabecera Authorization Bearer ausente o inválida.")
@@ -127,6 +136,11 @@ def require_auth(
     )
     if not sesion:
         raise SesionExpiradaError("Sesión no encontrada.")
+
+    # La firma válida no basta: la sesión debe pertenecer al sujeto del token.
+    # No se revoca la sesión ajena por un token incongruente.
+    if sesion.id_usuario != user_id:
+        raise SesionExpiradaError("La sesión no corresponde al sujeto del token.")
 
     validar_sesion_vigente(db, sesion, ip_cliente, now)
 

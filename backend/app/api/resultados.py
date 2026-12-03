@@ -14,6 +14,7 @@ from app.api.deps import (
     obtener_ip_cliente,
     registrar_evento_seguridad,
     require_auth,
+    require_bioquimico,
 )
 from app.core.database import get_db
 from app.core.roles import can_supervise, role_name, supervision_action
@@ -254,13 +255,9 @@ def actualizar_resultados(
     id: int,
     payload: ResultadosUpdateRequest,
     request: Request,
-    current_user: Usuario = Depends(require_auth),
+    current_user: Usuario = Depends(require_bioquimico),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    es_admin = (current_user.rol.nombre == "ADMIN") if current_user.rol else False
-    if es_admin:
-        raise ProhibidoError("El administrador solo tiene acceso de lectura.")
-
     orden = (
         db.query(Orden)
         .filter(Orden.id_orden == id)
@@ -300,13 +297,9 @@ def actualizar_resultados(
 def confirmar_defectos(
     id: int,
     payload: ConfirmarDefectosRequest | None = None,
-    current_user: Usuario = Depends(require_auth),
+    current_user: Usuario = Depends(require_bioquimico),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    es_admin = (current_user.rol.nombre == "ADMIN") if current_user.rol else False
-    if es_admin:
-        raise ProhibidoError("El administrador solo tiene acceso de lectura.")
-
     orden = (
         db.query(Orden)
         .filter(Orden.id_orden == id)

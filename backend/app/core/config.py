@@ -8,7 +8,8 @@ from app.core.test_safety import validate_test_environment
 
 
 def docs_enabled_for_mode(enable_docs: bool, modo_produccion: bool) -> bool:
-    return enable_docs or not modo_produccion
+    """D35-01: la documentación requiere habilitación explícita en ambos modos."""
+    return enable_docs
 
 
 class Settings(BaseSettings):
