@@ -363,4 +363,5 @@ class TestSesionPorPestana(IntegrationTestCase):
             headers={"Authorization": f"Bearer {otro_token}"},
         )
         self.assertEqual(otro.status_code, 200, otro.text)
-        self.assertNotEqual(otro.headers.get("cache-control"), "no-store")
+        # Fase 3: toda respuesta /api/* es no-store, también las protegidas.
+        self.assertEqual(otro.headers.get("cache-control"), "no-store")

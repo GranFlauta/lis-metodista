@@ -389,7 +389,7 @@ class TestSesionAislamiento(IntegrationTestCase):
         self.assertEqual(sin_cabecera.headers.get("cache-control"), "no-store")
 
     # ------------------------------------------------------------------
-    # T19: Cache-Control no-store sólo en las rutas de autenticación
+    # T19: Cache-Control no-store en todas las rutas /api (Fase 3)
     # ------------------------------------------------------------------
     def test_t19_cache_control_no_store(self) -> None:
         self.crear_usuario_test(usuario="cache_usuario", password=PASSWORD)
@@ -432,7 +432,7 @@ class TestSesionAislamiento(IntegrationTestCase):
         self.assertEqual(logout.status_code, 204)
         self.assertEqual(logout.headers.get("cache-control"), "no-store")
 
-        # Una ruta protegida distinta no debe heredar no-store.
+        # Fase 3: toda respuesta /api/* es no-store, también las protegidas.
         otro_login = self._login(self._cliente(), "cache_usuario")
         otro_token = otro_login.json()["access_token"]
         otro = cliente.get(
@@ -440,4 +440,4 @@ class TestSesionAislamiento(IntegrationTestCase):
             headers={"Authorization": f"Bearer {otro_token}"},
         )
         self.assertEqual(otro.status_code, 200, otro.text)
-        self.assertNotEqual(otro.headers.get("cache-control"), "no-store")
+        self.assertEqual(otro.headers.get("cache-control"), "no-store")
