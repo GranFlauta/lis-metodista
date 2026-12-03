@@ -12,8 +12,10 @@ COPY backend/alembic.ini ./
 COPY backend/tests ./tests
 COPY db/init ./db/init
 COPY scripts/generar_tipos_captura.py ./scripts/generar_tipos_captura.py
+COPY scripts/crear_admin.py ./scripts/crear_admin.py
 COPY frontend/src/api/generated/captura.ts ./frontend/src/api/generated/captura.ts
 COPY scripts/test_runtime.py ./scripts/test_runtime.py
+COPY frontend/Caddyfile ./frontend/Caddyfile
 RUN useradd -r -u 10001 lis && chown -R lis /srv
 USER lis
 ENTRYPOINT ["python", "scripts/test_runtime.py"]
