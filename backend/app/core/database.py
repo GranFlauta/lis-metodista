@@ -1,25 +1,57 @@
 """
 Configuración de la base de datos con SQLAlchemy (FastAPI + PostgreSQL).
 Provee engine, SessionLocal, Base declarativa y dependencia get_db.
+
+Fase 3: el pool es configurable por entorno. Variables (valores por defecto):
+- DB_POOL_SIZE=5
+- DB_MAX_OVERFLOW=5
+- DB_POOL_RECYCLE=1800 (segundos)
+- DB_CONNECT_TIMEOUT=10 (segundos para abrir una conexión)
+- DB_POOL_TIMEOUT=10 (segundos de espera por una conexión libre del pool)
+El pre-ping queda siempre activo para descartar conexiones muertas.
 """
 
 from collections.abc import Generator
+from typing import Any
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 
-connect_args = {}
-if "postgresql" in settings.database_url:
-    connect_args["options"] = "-csearch_path=laboratorio,public"
 
-# Engine configurado con pool_pre_ping para reconexiones transparentes
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-    echo=False,
-    connect_args=connect_args,
-)
+def construir_opciones_pool(config: Settings) -> dict[str, Any]:
+    """Opciones del pool derivadas de la configuración efectiva."""
+    return {
+        "pool_size": config.db_pool_size,
+        "max_overflow": config.db_max_overflow,
+        "pool_pre_ping": True,
+        "pool_recycle": config.db_pool_recycle,
+        "pool_timeout": config.db_pool_timeout,
+    }
+
+
+def construir_connect_args(config: Settings) -> dict[str, Any]:
+    """Argumentos de conexión derivados de la configuración efectiva."""
+    connect_args: dict[str, Any] = {}
+    if "postgresql" in config.database_url:
+        connect_args["options"] = "-csearch_path=laboratorio,public"
+        connect_args["connect_timeout"] = config.db_connect_timeout
+    return connect_args
+
+
+def crear_engine(config: Settings | None = None):
+    """Crea el engine con el pool configurado (sin abrir conexiones todavía)."""
+    config_efectiva = config or settings
+    return create_engine(
+        config_efectiva.database_url,
+        echo=False,
+        connect_args=construir_connect_args(config_efectiva),
+        **construir_opciones_pool(config_efectiva),
+    )
+
+
+engine = crear_engine()
 
 # Fábrica de sesiones
 SessionLocal = sessionmaker(
