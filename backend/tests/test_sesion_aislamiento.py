@@ -1,11 +1,25 @@
 """
-Pruebas de aislamiento de sesión por navegador (Fase 2, C1-C4).
+Pruebas de aislamiento de sesión bajo el contrato Fase 2B (sesión por pestaña).
 
-Cubren T10-T19:
-- login reemplaza la sesión previa del mismo navegador (C1);
-- refresh con Bearer vencido, sin Bearer, con identidad distinta o inválida (C2);
-- logout idempotente con Bearer coincidente, distinto o ausente (C3);
-- Cache-Control: no-store sólo en login/refresh/logout/me (C4).
+La Fase 2 anterior usaba cookie de refresh y revocaba la sesión previa del
+navegador. Fase 2B elimina ese contrato; este archivo se adapta para seguir
+cubriendo los mismos riesgos sin debilitar las comprobaciones.
+
+Mapa de reemplazo (Fase 2 -> Fase 2B):
+- T10/T10b (login revoca sesión previa) -> test_t10_login_no_revoca_sesion_previa:
+  S1 exige sesiones simultáneas ilimitadas; se comprueba que ambas siguen vivas.
+- T11 (refresh acepta Bearer vencido) -> test_t11_renovar_rechaza_bearer_vencido:
+  S2 exige Bearer vigente y prohíbe ignorar `exp`.
+- T12 (Bearer/cookie de identidades distintas -> 409) -> test_t12_renovar_no_usa_cookie:
+  ya no existe identidad de cookie; renovar sólo usa el Bearer y conserva sub/sid.
+- T13 (refresh sin Bearer adopta la cookie) -> test_t12_renovar_no_usa_cookie:
+  sin Bearer no hay renovación; la cookie heredada no autentica.
+- T14 (cookie ausente/inválida/revocada) -> test_t14_renovar_sesion_revocada_o_inexistente:
+  la sesión se identifica por el `sid` del Bearer, no por cookie.
+- T15 (Bearer inválido) -> test_t15_renovar_bearer_invalido: mismo riesgo, nuevo endpoint.
+- T16/T17/T18 (logout por cookie/Bearer) -> test_t16/test_t17/test_t18:
+  logout revoca sólo la sesión del Bearer, es idempotente y borra la cookie heredada.
+- T19 (no-store) -> test_t19_cache_control_no_store: se sustituye refresh por renovar.
 
 Ejecutar contra PostgreSQL real con la base exclusiva de test.
 """
@@ -20,7 +34,11 @@ from fastapi.testclient import TestClient
 
 from app.core.clock import ahora
 from app.core.config import settings
-from app.core.security import JWT_ALGORITHM, create_access_token, decode_access_token, hash_token
+from app.core.security import (
+    JWT_ALGORITHM,
+    create_access_token,
+    decode_access_token,
+)
 from app.main import app
 from app.models.session import Sesion
 from tests.base import IntegrationTestCase
@@ -57,9 +75,7 @@ class TestSesionAislamiento(IntegrationTestCase):
     # ------------------------------------------------------------------
 
     def _cliente(self) -> TestClient:
-        cliente = TestClient(app)
-        cliente.cookies.clear()
-        return cliente
+        return TestClient(app)
 
     def _login(self, cliente: TestClient, usuario: str) -> Any:
         respuesta = cliente.post(
@@ -69,71 +85,63 @@ class TestSesionAislamiento(IntegrationTestCase):
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         return respuesta
 
-    def _sesion_por_cookie(self, cookie: str) -> Sesion | None:
+    def _sesion_de(self, respuesta: Any) -> Sesion:
+        claims = decode_access_token(respuesta.json()["access_token"])
         self.db.expire_all()
-        return (
+        sesion = (
             self.db.query(Sesion)
-            .filter(Sesion.refresh_hash == hash_token(cookie))
-            .first()
+            .filter(Sesion.id_sesion == str(claims["sid"]))
+            .one()
         )
-
-    def _cookie_de(self, respuesta: Any) -> str:
-        cookie = respuesta.cookies.get("refresh_token")
-        self.assertIsNotNone(cookie)
-        return cookie
+        self.assertEqual(int(claims["sub"]), sesion.id_usuario)
+        return sesion
 
     # ------------------------------------------------------------------
-    # T10: login revoca la sesión previa del mismo navegador y crea un sid nuevo
+    # T10: el login ya no revoca la sesión previa del mismo navegador
     # ------------------------------------------------------------------
-    def test_t10_login_reemplaza_sesion_previa_y_emite_sid_nuevo(self) -> None:
+    def test_t10_login_no_revoca_sesion_previa_y_emite_sid_nuevo(self) -> None:
         self.crear_usuario_test(usuario="aislado", password=PASSWORD)
         cliente = self._cliente()
 
         login1 = self._login(cliente, "aislado")
-        cookie1 = self._cookie_de(login1)
-        token1 = login1.json()["access_token"]
-        sesion1 = self._sesion_por_cookie(cookie1)
-        self.assertIsNotNone(sesion1)
-        assert sesion1 is not None
-        self.assertIsNone(sesion1.revocada_en)
-        sid1 = str(sesion1.id_sesion)
-
-        # El mismo cliente reenvía la cookie1 al autenticarse de nuevo.
         login2 = self._login(cliente, "aislado")
-        cookie2 = self._cookie_de(login2)
+        token1 = login1.json()["access_token"]
         token2 = login2.json()["access_token"]
-        sesion2 = self._sesion_por_cookie(cookie2)
-        self.assertIsNotNone(sesion2)
-        assert sesion2 is not None
-        sid2 = str(sesion2.id_sesion)
 
-        self.assertNotEqual(cookie1, cookie2)
-        self.assertNotEqual(sid1, sid2)
-        self.assertIsNone(sesion2.revocada_en)
+        claims1 = decode_access_token(token1)
+        claims2 = decode_access_token(token2)
+        self.assertEqual(claims1["sub"], claims2["sub"])
+        self.assertNotEqual(claims1["sid"], claims2["sid"])
 
+        sesion1 = self._sesion_de(login1)
+        sesion2 = self._sesion_de(login2)
         self.db.refresh(sesion1)
-        self.assertIsNotNone(sesion1.revocada_en, "La sesión previa debía quedar revocada.")
+        self.db.refresh(sesion2)
+        self.assertIsNone(sesion1.revocada_en)
+        self.assertIsNone(sesion2.revocada_en)
 
         self.assertEqual(
             cliente.get("/api/auth/me", headers={"Authorization": f"Bearer {token1}"}).status_code,
-            401,
+            200,
         )
         self.assertEqual(
             cliente.get("/api/auth/me", headers={"Authorization": f"Bearer {token2}"}).status_code,
             200,
         )
 
+        # Ningún login emite cookie de refresh: sólo borra la heredada.
+        for login in (login1, login2):
+            self.assertIsNone(login.cookies.get("refresh_token"))
+            self.assertIn('refresh_token=""', login.headers.get("set-cookie", "").lower())
+
     # ------------------------------------------------------------------
-    # T11: refresh acepta un Bearer vencido si la cookie es la misma sesión
+    # T11: renovar exige un Bearer con `exp` vigente
     # ------------------------------------------------------------------
-    def test_t11_refresh_acepta_bearer_vencido_de_la_misma_sesion(self) -> None:
+    def test_t11_renovar_rechaza_bearer_vencido(self) -> None:
         self.crear_usuario_test(usuario="refresh_vencido", password=PASSWORD)
         cliente = self._cliente()
         login = self._login(cliente, "refresh_vencido")
-        cookie = self._cookie_de(login)
-        sesion = self._sesion_por_cookie(cookie)
-        self.assertIsNotNone(sesion)
-        assert sesion is not None
+        sesion = self._sesion_de(login)
 
         token_vencido = create_access_token(
             subject=str(sesion.id_usuario),
@@ -143,151 +151,93 @@ class TestSesionAislamiento(IntegrationTestCase):
         )
 
         respuesta = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
+            "/api/auth/renovar",
             headers={**X_CLIENT, "Authorization": f"Bearer {token_vencido}"},
         )
-        self.assertEqual(respuesta.status_code, 200, respuesta.text)
-        self.assertIn("access_token", respuesta.json())
-        # Sin rotación de refresh: el refresh no reemite cookie.
+        self.assertEqual(respuesta.status_code, 401, respuesta.text)
+        self.assertEqual(respuesta.json()["codigo"], "SESION_EXPIRADA")
+        self.assertNotIn("access_token", respuesta.json())
         self.assertNotIn("set-cookie", respuesta.headers)
 
     # ------------------------------------------------------------------
-    # T12: Bearer y cookie de identidades distintas -> 409 sin efectos
+    # T12: renovar sólo usa el Bearer; la cookie heredada no autentica
     # ------------------------------------------------------------------
-    def test_t12_refresh_con_identidades_distintas_responde_409_sin_filtrar(self) -> None:
-        usuario_a = self.crear_usuario_test(usuario="identidad_a", password=PASSWORD, rol="BIOQUIMICO")
-        usuario_b = self.crear_usuario_test(usuario="identidad_b", password=PASSWORD, rol="BIOQUIMICO")
-
-        cliente_a = self._cliente()
-        login_a = self._login(cliente_a, "identidad_a")
-        cookie_a = self._cookie_de(login_a)
-        sesion_a = self._sesion_por_cookie(cookie_a)
-        self.assertIsNotNone(sesion_a)
-        assert sesion_a is not None
-
-        cliente_b = self._cliente()
-        login_b = self._login(cliente_b, "identidad_b")
-        token_b = login_b.json()["access_token"]
-        cookie_b = self._cookie_de(login_b)
-        sesion_b = self._sesion_por_cookie(cookie_b)
-        self.assertIsNotNone(sesion_b)
-        assert sesion_b is not None
-
-        casos = {
-            "sub_distinto": token_b,
-            "sid_distinto": create_access_token(
-                subject=str(usuario_a.id_usuario),
-                session_id=str(sesion_b.id_sesion),
-                role="BIOQUIMICO",
-            ),
-            "sub_y_sid_distintos": create_access_token(
-                subject=str(usuario_b.id_usuario),
-                session_id=str(sesion_b.id_sesion),
-                role="BIOQUIMICO",
-            ),
-        }
-
+    def test_t12_renovar_no_usa_cookie_y_conserva_sub_sid(self) -> None:
+        self.crear_usuario_test(usuario="solo_bearer", password=PASSWORD)
         cliente = self._cliente()
-        for nombre, token in casos.items():
-            with self.subTest(caso=nombre):
-                respuesta = cliente.post(
-                    "/api/auth/refresh",
-                    cookies={"refresh_token": cookie_a},
-                    headers={**X_CLIENT, "Authorization": f"Bearer {token}"},
-                )
-                self.assertEqual(respuesta.status_code, 409, respuesta.text)
-                self.assertEqual(respuesta.json()["codigo"], "SESION_IDENTIDAD_DISTINTA")
-                self.assertNotIn("access_token", respuesta.json())
-                self.assertNotIn("set-cookie", respuesta.headers)
+        login = self._login(cliente, "solo_bearer")
+        token = login.json()["access_token"]
+        sesion = self._sesion_de(login)
 
-                cuerpo = respuesta.text
-                self.assertNotIn(str(usuario_a.id_usuario), cuerpo)
-                self.assertNotIn("identidad_a", cuerpo)
-                self.assertNotIn(str(sesion_a.id_sesion), cuerpo)
-
-                self.db.expire_all()
-                self.db.refresh(sesion_a)
-                self.assertIsNone(sesion_a.revocada_en, "El 409 no debe revocar la sesión de la cookie.")
-
-    # ------------------------------------------------------------------
-    # T13: refresh sin Bearer adopta la identidad de la cookie
-    # ------------------------------------------------------------------
-    def test_t13_refresh_sin_bearer_adopta_la_identidad_de_la_cookie(self) -> None:
-        self.crear_usuario_test(usuario="solo_cookie", password=PASSWORD)
-        cliente = self._cliente()
-        login = self._login(cliente, "solo_cookie")
-        cookie = self._cookie_de(login)
-        sesion = self._sesion_por_cookie(cookie)
-        self.assertIsNotNone(sesion)
-        assert sesion is not None
-
-        respuesta = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
+        # Cookie heredada sin Bearer: no renueva.
+        sin_bearer = cliente.post(
+            "/api/auth/renovar",
+            cookies={"refresh_token": "cookie-heredada-que-no-autentica"},
             headers=X_CLIENT,
+        )
+        self.assertEqual(sin_bearer.status_code, 401)
+        self.assertEqual(sin_bearer.json()["codigo"], "SESION_EXPIRADA")
+
+        # Con Bearer, la cookie es irrelevante y no se reemite.
+        respuesta = cliente.post(
+            "/api/auth/renovar",
+            cookies={"refresh_token": "cookie-heredada-que-no-autentica"},
+            headers={**X_CLIENT, "Authorization": f"Bearer {token}"},
         )
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
-        datos = respuesta.json()
-        claims = decode_access_token(datos["access_token"])
+        self.assertNotIn("set-cookie", respuesta.headers)
+
+        claims = decode_access_token(respuesta.json()["access_token"])
         self.assertEqual(int(claims["sub"]), sesion.id_usuario)
         self.assertEqual(str(claims["sid"]), str(sesion.id_sesion))
-        self.assertEqual(datos["usuario"]["id"], sesion.id_usuario)
 
     # ------------------------------------------------------------------
-    # T14: cookie ausente, inválida o revocada -> 401 sin crear sesión
+    # T14: sesión revocada o inexistente -> 401 sin crear sesión
     # ------------------------------------------------------------------
-    def test_t14_refresh_con_cookie_ausente_invalida_o_revocada_responde_401(self) -> None:
+    def test_t14_renovar_sesion_revocada_o_inexistente(self) -> None:
         self.crear_usuario_test(usuario="cookie_mala", password=PASSWORD)
         cliente = self._cliente()
-
-        # Ausente
-        sin_cookie = cliente.post("/api/auth/refresh", headers=X_CLIENT)
-        self.assertEqual(sin_cookie.status_code, 401)
-        self.assertEqual(sin_cookie.json()["codigo"], "SESION_EXPIRADA")
-
-        # Inválida (no corresponde a ninguna sesión)
-        invalida = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": "cookie-que-no-existe"},
-            headers=X_CLIENT,
-        )
-        self.assertEqual(invalida.status_code, 401)
-        self.assertEqual(invalida.json()["codigo"], "SESION_EXPIRADA")
-
-        # Revocada
         login = self._login(cliente, "cookie_mala")
-        cookie = self._cookie_de(login)
-        sesion = self._sesion_por_cookie(cookie)
-        self.assertIsNotNone(sesion)
-        assert sesion is not None
+        token = login.json()["access_token"]
+        sesion = self._sesion_de(login)
+
         sesion.revocada_en = ahora()
         self.db.commit()
 
         revocada = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
-            headers=X_CLIENT,
+            "/api/auth/renovar",
+            headers={**X_CLIENT, "Authorization": f"Bearer {token}"},
         )
         self.assertEqual(revocada.status_code, 401)
         self.assertEqual(revocada.json()["codigo"], "SESION_EXPIRADA")
-        self.assertIn('refresh_token=""', revocada.headers.get("set-cookie", ""))
 
-        # No se debe haber creado una sesión adicional por los intentos fallidos.
+        # Un Bearer firmado para un sid inexistente tampoco crea sesión.
+        inexistente = create_access_token(
+            subject=str(sesion.id_usuario),
+            session_id="00000000-0000-0000-0000-000000000000",
+            role="BIOQUIMICO",
+        )
+        r_inexistente = cliente.post(
+            "/api/auth/renovar",
+            headers={**X_CLIENT, "Authorization": f"Bearer {inexistente}"},
+        )
+        self.assertEqual(r_inexistente.status_code, 401)
+        self.assertEqual(r_inexistente.json()["codigo"], "SESION_EXPIRADA")
+
         self.db.expire_all()
-        self.assertEqual(self.db.query(Sesion).filter(Sesion.id_usuario == sesion.id_usuario).count(), 1)
+        self.assertEqual(
+            self.db.query(Sesion).filter(Sesion.id_usuario == sesion.id_usuario).count(),
+            1,
+        )
 
     # ------------------------------------------------------------------
-    # T15: Bearer inválido con cookie válida -> 401 (no cae a la cookie)
+    # T15: Bearer inválido -> 401 sin revocar la sesión
     # ------------------------------------------------------------------
-    def test_t15_refresh_con_bearer_invalido_responde_401(self) -> None:
+    def test_t15_renovar_bearer_invalido(self) -> None:
         usuario = self.crear_usuario_test(usuario="bearer_malo", password=PASSWORD)
         cliente = self._cliente()
         login = self._login(cliente, "bearer_malo")
-        cookie = self._cookie_de(login)
-        sesion = self._sesion_por_cookie(cookie)
-        self.assertIsNotNone(sesion)
-        assert sesion is not None
+        sesion = self._sesion_de(login)
         sid = str(sesion.id_sesion)
         iat = int(ahora().timestamp())
         exp = iat + 600
@@ -297,13 +247,13 @@ class TestSesionAislamiento(IntegrationTestCase):
             "secreto-ajeno-de-pruebas-que-no-coincide",
             algorithm=JWT_ALGORITHM,
         )
-        typ_erroneo = jwt.encode(
-            {"sub": str(usuario.id_usuario), "sid": sid, "typ": "refresh", "iat": iat, "exp": exp},
+        sin_sid = jwt.encode(
+            {"sub": str(usuario.id_usuario), "typ": "access", "iat": iat, "exp": exp},
             settings.jwt_secret,
             algorithm=JWT_ALGORITHM,
         )
-        sin_iat = jwt.encode(
-            {"sub": str(usuario.id_usuario), "sid": sid, "typ": "access", "exp": exp},
+        sin_sub = jwt.encode(
+            {"sid": sid, "typ": "access", "iat": iat, "exp": exp},
             settings.jwt_secret,
             algorithm=JWT_ALGORITHM,
         )
@@ -315,14 +265,13 @@ class TestSesionAislamiento(IntegrationTestCase):
 
         for nombre, token in {
             "firma_ajena": firma_ajena,
-            "typ_erroneo": typ_erroneo,
-            "sin_iat": sin_iat,
+            "sin_sid": sin_sid,
+            "sin_sub": sin_sub,
             "sub_no_entero": sub_no_entero,
         }.items():
             with self.subTest(caso=nombre):
                 respuesta = cliente.post(
-                    "/api/auth/refresh",
-                    cookies={"refresh_token": cookie},
+                    "/api/auth/renovar",
                     headers={**X_CLIENT, "Authorization": f"Bearer {token}"},
                 )
                 self.assertEqual(respuesta.status_code, 401, respuesta.text)
@@ -330,24 +279,21 @@ class TestSesionAislamiento(IntegrationTestCase):
 
         self.db.expire_all()
         self.db.refresh(sesion)
-        self.assertIsNone(sesion.revocada_en, "Un Bearer inválido no debe revocar la cookie válida.")
+        self.assertIsNone(sesion.revocada_en, "Un Bearer inválido no debe revocar la sesión.")
 
     # ------------------------------------------------------------------
-    # T16: logout con Bearer y cookie coincidentes revoca y borra cookie
+    # T16: logout por Bearer revoca y borra la cookie heredada
     # ------------------------------------------------------------------
-    def test_t16_logout_coincidente_revoca_sesion_y_borra_cookie(self) -> None:
+    def test_t16_logout_por_bearer_revoca_y_borra_cookie_heredada(self) -> None:
         self.crear_usuario_test(usuario="logout_ok", password=PASSWORD)
         cliente = self._cliente()
         login = self._login(cliente, "logout_ok")
-        cookie = self._cookie_de(login)
         token = login.json()["access_token"]
-        sesion = self._sesion_por_cookie(cookie)
-        self.assertIsNotNone(sesion)
-        assert sesion is not None
+        sesion = self._sesion_de(login)
 
         respuesta = cliente.post(
             "/api/auth/logout",
-            cookies={"refresh_token": cookie},
+            cookies={"refresh_token": "cookie-heredada"},
             headers={**X_CLIENT, "Authorization": f"Bearer {token}"},
         )
         self.assertEqual(respuesta.status_code, 204, respuesta.text)
@@ -364,57 +310,37 @@ class TestSesionAislamiento(IntegrationTestCase):
         )
 
     # ------------------------------------------------------------------
-    # T17: logout con Bearer de otra identidad revoca sólo esa sesión
+    # T17: logout sólo revoca la sesión del Bearer
     # ------------------------------------------------------------------
-    def test_t17_logout_con_bearer_distinto_revoca_solo_esa_sesion(self) -> None:
+    def test_t17_logout_solo_revoca_la_sesion_del_bearer(self) -> None:
         self.crear_usuario_test(usuario="logout_a", password=PASSWORD, rol="BIOQUIMICO")
         self.crear_usuario_test(usuario="logout_b", password=PASSWORD, rol="BIOQUIMICO")
 
-        cliente_a = self._cliente()
-        login_a = self._login(cliente_a, "logout_a")
-        cookie_a = self._cookie_de(login_a)
-        token_a = login_a.json()["access_token"]
-        sesion_a = self._sesion_por_cookie(cookie_a)
-        self.assertIsNotNone(sesion_a)
-        assert sesion_a is not None
-
-        cliente_b = self._cliente()
-        login_b = self._login(cliente_b, "logout_b")
-        cookie_b = self._cookie_de(login_b)
-        token_b = login_b.json()["access_token"]
-        sesion_b = self._sesion_por_cookie(cookie_b)
-        self.assertIsNotNone(sesion_b)
-        assert sesion_b is not None
-
         cliente = self._cliente()
+        login_a = self._login(cliente, "logout_a")
+        login_b = self._login(cliente, "logout_b")
+        token_a = login_a.json()["access_token"]
+        token_b = login_b.json()["access_token"]
+        sesion_a = self._sesion_de(login_a)
+        sesion_b = self._sesion_de(login_b)
+
         respuesta = cliente.post(
             "/api/auth/logout",
-            cookies={"refresh_token": cookie_a},
+            cookies={"refresh_token": "cookie-de-a"},
             headers={**X_CLIENT, "Authorization": f"Bearer {token_b}"},
         )
         self.assertEqual(respuesta.status_code, 204, respuesta.text)
-        # La cookie del navegador se conserva.
-        self.assertNotIn('refresh_token=""', respuesta.headers.get("set-cookie", ""))
 
         self.db.expire_all()
         self.db.refresh(sesion_a)
         self.db.refresh(sesion_b)
-        self.assertIsNone(sesion_a.revocada_en, "La sesión de la cookie no debía revocarse.")
-        self.assertIsNotNone(sesion_b.revocada_en, "La sesión del Bearer debía revocarse.")
+        self.assertIsNone(sesion_a.revocada_en)
+        self.assertIsNotNone(sesion_b.revocada_en)
 
-        # La cookie sigue siendo válida para refresh.
-        refresco = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie_a},
-            headers=X_CLIENT,
-        )
-        self.assertEqual(refresco.status_code, 200, refresco.text)
-        # El token de la sesión revocada ya no sirve.
         self.assertEqual(
             cliente.get("/api/auth/me", headers={"Authorization": f"Bearer {token_b}"}).status_code,
             401,
         )
-        # El token de la sesión conservada sigue sirviendo.
         self.assertEqual(
             cliente.get("/api/auth/me", headers={"Authorization": f"Bearer {token_a}"}).status_code,
             200,
@@ -426,42 +352,51 @@ class TestSesionAislamiento(IntegrationTestCase):
     def test_t18_logout_idempotente_y_sin_500(self) -> None:
         cliente = self._cliente()
 
-        # Sin cookie ni Bearer
+        # Sin Bearer
         for _ in range(2):
             respuesta = cliente.post("/api/auth/logout", headers=X_CLIENT)
             self.assertEqual(respuesta.status_code, 204)
             self.assertEqual(respuesta.headers.get("cache-control"), "no-store")
+            self.assertIn('refresh_token=""', respuesta.headers.get("set-cookie", ""))
 
-        # Bearer inválido sin cookie
+        # Bearer inválido
         invalido = cliente.post(
             "/api/auth/logout",
             headers={**X_CLIENT, "Authorization": "Bearer token-invalido"},
         )
         self.assertEqual(invalido.status_code, 204)
 
-        # Cookie inválida
-        cookie_invalida = cliente.post(
-            "/api/auth/logout",
-            cookies={"refresh_token": "no-existe"},
-            headers=X_CLIENT,
+        # Bearer vencido
+        self.crear_usuario_test(usuario="logout_vencido", password=PASSWORD)
+        login = self._login(cliente, "logout_vencido")
+        sesion = self._sesion_de(login)
+        vencido = create_access_token(
+            subject=str(sesion.id_usuario),
+            session_id=str(sesion.id_sesion),
+            role="BIOQUIMICO",
+            expires_delta=timedelta(minutes=-1),
         )
-        self.assertEqual(cookie_invalida.status_code, 204)
+        expirado = cliente.post(
+            "/api/auth/logout",
+            headers={**X_CLIENT, "Authorization": f"Bearer {vencido}"},
+        )
+        self.assertEqual(expirado.status_code, 204)
 
         # Sin la cabecera X-LIS-Client se mantiene el 400 existente.
         sin_cabecera = cliente.post("/api/auth/logout")
         self.assertEqual(sin_cabecera.status_code, 400)
         self.assertEqual(sin_cabecera.json()["codigo"], "VALIDACION")
+        self.assertEqual(sin_cabecera.headers.get("cache-control"), "no-store")
 
     # ------------------------------------------------------------------
-    # T19: Cache-Control no-store sólo en las cuatro rutas de autenticación
+    # T19: Cache-Control no-store sólo en las rutas de autenticación
     # ------------------------------------------------------------------
-    def test_t19_cache_control_no_store_solo_en_rutas_de_autenticacion(self) -> None:
+    def test_t19_cache_control_no_store(self) -> None:
         self.crear_usuario_test(usuario="cache_usuario", password=PASSWORD)
         cliente = self._cliente()
 
         login = self._login(cliente, "cache_usuario")
         self.assertEqual(login.headers.get("cache-control"), "no-store")
-        cookie = self._cookie_de(login)
         token = login.json()["access_token"]
         headers_auth = {"Authorization": f"Bearer {token}"}
 
@@ -469,17 +404,29 @@ class TestSesionAislamiento(IntegrationTestCase):
         self.assertEqual(me.status_code, 200)
         self.assertEqual(me.headers.get("cache-control"), "no-store")
 
-        refresh = cliente.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
+        renovar = cliente.post(
+            "/api/auth/renovar",
             headers={**X_CLIENT, **headers_auth},
         )
-        self.assertEqual(refresh.status_code, 200)
-        self.assertEqual(refresh.headers.get("cache-control"), "no-store")
+        self.assertEqual(renovar.status_code, 200)
+        self.assertEqual(renovar.headers.get("cache-control"), "no-store")
+        self.assertNotIn("set-cookie", renovar.headers)
 
+        # Los errores de esas rutas tampoco se cachean.
+        error_login = cliente.post(
+            "/api/auth/login",
+            json={"usuario": "cache_usuario", "password": "ClaveIncorrecta!"},
+        )
+        self.assertEqual(error_login.status_code, 401)
+        self.assertEqual(error_login.headers.get("cache-control"), "no-store")
+
+        error_renovar = cliente.post("/api/auth/renovar", headers=headers_auth)
+        self.assertEqual(error_renovar.status_code, 400)
+        self.assertEqual(error_renovar.headers.get("cache-control"), "no-store")
+
+        # Logout con el Bearer todavía vigente (los errores previos no lo revocan).
         logout = cliente.post(
             "/api/auth/logout",
-            cookies={"refresh_token": cookie},
             headers={**X_CLIENT, **headers_auth},
         )
         self.assertEqual(logout.status_code, 204)

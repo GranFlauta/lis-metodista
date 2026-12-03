@@ -28,6 +28,7 @@ from app.services.session_policy import validar_sesion_vigente
 # Rutas exentas de bloqueo cuando debe_cambiar_password = TRUE (§6.1)
 WHITELIST_CAMBIO_PASSWORD = (
     "/api/auth/me",
+    "/api/auth/renovar",
     "/api/auth/cambiar-password",
     "/api/auth/logout",
     "/api/auth/heartbeat",

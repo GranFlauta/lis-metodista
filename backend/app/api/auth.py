@@ -1,11 +1,11 @@
 """
-Endpoints de autenticación y gestión de sesiones para FastAPI (Fase 1).
-Implementa estrictamente PROMPT_FASE_1.md §5 y §6.2:
-- POST /api/auth/login: Normalización, dummy hash para igualar tiempos, 423 CUENTA_BLOQUEADA,
-  401 CREDENCIALES_INVALIDAS, emisión de JWT y cookie refresh (Path=/api/auth).
-- POST /api/auth/refresh: Validación de cabecera X-LIS-Client: web, comprobación de sesión viva.
+Endpoints de autenticación y gestión de sesiones para FastAPI (Fase 2B).
+Contrato vigente:
+- POST /api/auth/login: autentica, crea una sesión nueva y emite el access token.
+  No emite cookie de refresh ni revoca sesiones anteriores.
+- POST /api/auth/renovar: renueva el access token de la sesión del Bearer vigente.
 - POST /api/auth/heartbeat: actualiza ultimo_latido y registra actividad solo si el usuario la reporta.
-- POST /api/auth/logout: 204 No Content, cabecera X-LIS-Client, revocación y borrado de cookie.
+- POST /api/auth/logout: 204 No Content, revoca la sesión del Bearer y borra la cookie heredada.
 - GET /api/auth/me: 200 con datos del usuario autenticado.
 - POST /api/auth/cambiar-password: 204 No Content, valida clave actual, valida política clínica (422),
   revoca las demás sesiones del usuario y actualiza estado.
@@ -14,9 +14,7 @@ Implementa estrictamente PROMPT_FASE_1.md §5 y §6.2:
 from __future__ import annotations
 
 import math
-import uuid
 from datetime import timedelta
-from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, Request, Response, status
 from sqlalchemy import func
@@ -37,16 +35,14 @@ from app.core.errors import (
     CuentaBloqueadaError,
     PasswordDebilError,
     SesionExpiradaError,
-    SesionIdentidadDistintaError,
     ValidacionError,
 )
 from app.core.security import (
     check_password_policy,
     create_access_token,
-    decode_access_token_para_refresco,
+    decode_access_token,
     generate_refresh_token,
     get_password_hash,
-    hash_token,
     TokenExpiredError,
     TokenInvalidError,
     verify_dummy_password,
@@ -68,10 +64,22 @@ from app.schemas.auth import (
 from app.services.sesion_config_service import (
     obtener_config_sesion,
 )
-from app.services.session_policy import registrar_actividad_humana, validar_sesion_vigente
+from app.services.session_policy import registrar_actividad_humana
 
 REFRESH_COOKIE_NAME = "refresh_token"
 REFRESH_COOKIE_PATH = "/api/auth"
+
+
+def _borrar_cookie_heredada(response: Response) -> None:
+    """Elimina la cookie de refresh de versiones anteriores; ya no se emite."""
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+    )
+
 
 router = APIRouter(prefix="/api/auth", tags=["Autenticación"])
 
@@ -188,27 +196,10 @@ def login(
         detalle={"user_agent": request.headers.get("user-agent")},
     )
 
-    # C1: al reautenticarse, el navegador revoca su sesión anterior viva del
-    # mismo usuario antes de emitir la nueva sesión. La cookie se reemplaza
-    # siempre, de modo que el navegador sólo conserva una identidad; el sid
-    # nunca se reutiliza.
-    raw_refresh_existente = request.cookies.get(REFRESH_COOKIE_NAME)
-    if raw_refresh_existente:
-        sesion_previa = (
-            db.query(Sesion)
-            .filter(
-                Sesion.refresh_hash == hash_token(raw_refresh_existente),
-                Sesion.id_usuario == usuario_db.id_usuario,
-                Sesion.revocada_en.is_(None),
-            )
-            .with_for_update()
-            .first()
-        )
-        if sesion_previa:
-            sesion_previa.revocada_en = now
-
-    # The absolute limit is fixed when the session is created.
-    raw_refresh_token, refresh_hash = generate_refresh_token()
+    # Fase 2B: el login crea una sesión nueva y no revoca ninguna sesión
+    # anterior. El refresh_hash satisface el esquema, pero el token opaco
+    # generado no se emite ni se guarda en el navegador.
+    _token_no_emitido, refresh_hash = generate_refresh_token()
     config_sesion = obtener_config_sesion(db)
     expira_en = now + timedelta(hours=settings.session_absolute_timeout_hours)
 
@@ -236,15 +227,8 @@ def login(
         role=rol_nombre,
     )
 
-    # Cookie refresh (§5): httpOnly, Secure, SameSite=Strict, Path=/api/auth, sin Max-Age
-    response.set_cookie(
-        key=REFRESH_COOKIE_NAME,
-        value=raw_refresh_token,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-        path=REFRESH_COOKIE_PATH,
-    )
+    # Cookie heredada: se borra siempre; el token vive sólo en memoria.
+    _borrar_cookie_heredada(response)
 
     usuario_resumen = UsuarioResumenResponse(
         id_usuario=usuario_db.id_usuario,
@@ -270,92 +254,47 @@ def login(
 
 
 @router.post(
-    "/refresh",
+    "/renovar",
     response_model=TokenResponse,
-    summary="Renovar Access Token",
-    description="Exige cabecera X-LIS-Client: web y cookie refresh token válida.",
+    summary="Renovar Access Token de la sesión vigente",
+    description=(
+        "Exige X-LIS-Client: web y un Bearer vigente. Conserva el mismo sub/sid, "
+        "emite iat/exp nuevos y no emite ni modifica cookies."
+    ),
 )
-def refresh_token(
+def renovar_access_token(
     request: Request,
     response: Response,
     x_lis_client: str | None = Header(default=None, alias="X-LIS-Client"),
+    current_user: Usuario = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    # C4: las respuestas de autenticación no deben almacenarse en caché.
     response.headers["Cache-Control"] = "no-store"
 
-    # CSRF check (§5 y §6.1)
     if x_lis_client != "web":
         raise ValidacionError("Cabecera X-LIS-Client: web requerida.")
 
-    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
-    if not raw_refresh:
-        raise SesionExpiradaError("Cookie de refresh token ausente.")
-
-    # C2: el Bearer es opcional, pero si está presente se valida con el
-    # decodificador tolerante sólo a `exp` y debe coincidir con la cookie.
-    bearer_sub: int | None = None
-    bearer_sid: str | None = None
-    auth_header = request.headers.get("authorization")
-    if auth_header and auth_header.lower().startswith("bearer "):
-        token_bearer = auth_header.split(" ", 1)[1].strip()
-        try:
-            payload_bearer = decode_access_token_para_refresco(token_bearer)
-        except (TokenExpiredError, TokenInvalidError):
-            raise SesionExpiradaError("Token de acceso expirado o malformado.")
-        bearer_sub = int(payload_bearer["sub"])
-        bearer_sid = str(payload_bearer["sid"])
-
-    now = ahora()
-    ip_cliente = obtener_ip_cliente(request)
-    ref_hash = hash_token(raw_refresh)
-
-    sesion = (
-        db.query(Sesion)
-        .filter(Sesion.refresh_hash == ref_hash)
-        .with_for_update()
-        .first()
-    )
+    sesion: Sesion | None = getattr(request.state, "sesion_actual", None)
     if not sesion:
-        response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        delete_header = 'refresh_token=""; Path=/api/auth; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-        raise SesionExpiradaError("La sesión ha expirado.", headers={"Set-Cookie": delete_header})
-    try:
-        validar_sesion_vigente(db, sesion, ip_cliente, now)
-    except SesionExpiradaError as exc:
-        response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        delete_header = 'refresh_token=""; Path=/api/auth; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-        raise SesionExpiradaError(str(exc), headers={"Set-Cookie": delete_header}) from exc
+        raise SesionExpiradaError("Sesión no encontrada.")
 
-    if bearer_sub is not None and bearer_sid is not None:
-        if sesion.id_usuario != bearer_sub or str(sesion.id_sesion) != bearer_sid:
-            # C2: 409 sin token, sin modificar cookie, sin revocar y sin
-            # revelar la identidad de la sesión de la cookie.
-            raise SesionIdentidadDistintaError()
-
-    usuario = db.query(Usuario).filter(Usuario.id_usuario == sesion.id_usuario).first()
-    if not usuario or not usuario.activo:
-        sesion.revocada_en = now
-        db.commit()
-        response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        delete_header = 'refresh_token=""; Path=/api/auth; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-        raise SesionExpiradaError("Usuario inactivo.", headers={"Set-Cookie": delete_header})
-
-    rol_nombre = usuario.rol.nombre if usuario.rol else "BIOQUIMICO"
+    # require_auth ya validó la firma, la vigencia de `exp`, la sesión y que
+    # el `sub` del Bearer corresponda al dueño de la sesión (`sid`).
+    rol_nombre = current_user.rol.nombre if current_user.rol else "BIOQUIMICO"
     nuevo_access_token = create_access_token(
-        subject=str(usuario.id_usuario),
+        subject=str(current_user.id_usuario),
         session_id=str(sesion.id_sesion),
         role=rol_nombre,
     )
 
     usuario_resumen = UsuarioResumenResponse(
-        id_usuario=usuario.id_usuario,
-        usuario=usuario.usuario,
-        nombres=usuario.nombres,
-        apellido_paterno=usuario.apellido_paterno,
-        apellido_materno=usuario.apellido_materno,
+        id_usuario=current_user.id_usuario,
+        usuario=current_user.usuario,
+        nombres=current_user.nombres,
+        apellido_paterno=current_user.apellido_paterno,
+        apellido_materno=current_user.apellido_materno,
         rol=rol_nombre,
-        escritura_habilitada=usuario.escritura_habilitada,
+        escritura_habilitada=current_user.escritura_habilitada,
     )
 
     config_sesion = obtener_config_sesion(db)
@@ -363,7 +302,7 @@ def refresh_token(
         access_token=nuevo_access_token,
         token_type="bearer",
         expires_in=settings.access_token_minutes * 60,
-        debe_cambiar_password=usuario.debe_cambiar_password,
+        debe_cambiar_password=current_user.debe_cambiar_password,
         usuario=usuario_resumen,
         config_sesion=ConfigSesionResumenResponse(
             intervalo_latido_seg=config_sesion.intervalo_latido_seg,
@@ -416,7 +355,7 @@ def heartbeat(
     "/logout",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Cerrar sesión (Logout)",
-    description="Revoca la sesión activa y borra la cookie refresh. Idempotente (204).",
+    description="Revoca la sesión identificada por el Bearer y borra la cookie heredada. Idempotente (204).",
 )
 def logout(
     request: Request,
@@ -424,88 +363,54 @@ def logout(
     x_lis_client: str | None = Header(default=None, alias="X-LIS-Client"),
     db: Session = Depends(get_db),
 ) -> None:
-    # C4: las respuestas de autenticación no deben almacenarse en caché.
     response.headers["Cache-Control"] = "no-store"
 
     if x_lis_client != "web":
         raise ValidacionError("Cabecera X-LIS-Client: web requerida.")
 
-    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
-    now = ahora()
-    ip_cliente = obtener_ip_cliente(request)
+    # La cookie de refresh ya no autentica ni identifica sesiones: sólo se
+    # elimina la cookie heredada de versiones anteriores.
+    _borrar_cookie_heredada(response)
 
-    # C3: el Bearer identifica la sesión del token; la cookie identifica la
-    # sesión del navegador. Un Bearer distinto revoca sólo su propia sesión y
-    # conserva la cookie. Un Bearer inválido se trata como ausente para que el
-    # logout sea idempotente y nunca falle con 500.
-    bearer_sesion: Sesion | None = None
     auth_header = request.headers.get("authorization")
-    bearer_presente = bool(auth_header and auth_header.lower().startswith("bearer "))
-    if bearer_presente:
-        token_bearer = auth_header.split(" ", 1)[1].strip()
-        try:
-            payload_bearer = decode_access_token_para_refresco(token_bearer)
-        except (TokenExpiredError, TokenInvalidError):
-            payload_bearer = None
-        if payload_bearer is not None:
-            bearer_sid = str(payload_bearer.get("sid") or "")
-            try:
-                uuid.UUID(bearer_sid)
-            except (ValueError, AttributeError):
-                bearer_sid = ""
-            if bearer_sid:
-                bearer_sesion = (
-                    db.query(Sesion)
-                    .filter(Sesion.id_sesion == bearer_sid)
-                    .with_for_update()
-                    .first()
-                )
-
-    cookie_sesion: Sesion | None = None
-    if raw_refresh:
-        cookie_sesion = (
-            db.query(Sesion)
-            .filter(Sesion.refresh_hash == hash_token(raw_refresh))
-            .with_for_update()
-            .first()
-        )
-
-    def _revocar(sesion: Sesion) -> None:
-        if sesion.revocada_en is not None:
-            return
-        sesion.revocada_en = now
-        registrar_evento_seguridad(
-            db=db,
-            accion="LOGOUT",
-            id_usuario=sesion.id_usuario,
-            id_objetivo=sesion.id_usuario,
-            ip=ip_cliente,
-        )
-        db.commit()
-
-    def _borrar_cookie() -> None:
-        response.delete_cookie(
-            key=REFRESH_COOKIE_NAME,
-            path=REFRESH_COOKIE_PATH,
-            httponly=True,
-            secure=settings.cookie_secure,
-            samesite="strict",
-        )
-
-    if bearer_sesion is not None:
-        if cookie_sesion is not None and cookie_sesion.id_sesion == bearer_sesion.id_sesion:
-            # Bearer y cookie describen la misma sesión: logout completo.
-            _revocar(bearer_sesion)
-            _borrar_cookie()
-        else:
-            # Bearer de otra identidad: revocar sólo esa sesión y conservar cookie.
-            _revocar(bearer_sesion)
+    if not auth_header or not auth_header.lower().startswith("bearer "):
         return
 
-    # Sin Bearer utilizable: comportamiento previo (revocar cookie y borrarla).
-    if cookie_sesion is not None:
-        _revocar(cookie_sesion)
-    _borrar_cookie()
+    token_bearer = auth_header.split(" ", 1)[1].strip()
+    try:
+        payload = decode_access_token(token_bearer)
+    except (TokenExpiredError, TokenInvalidError):
+        # Logout idempotente: un Bearer vencido o inválido no produce error.
+        return
+
+    session_id = payload.get("sid")
+    subject = payload.get("sub")
+    if not isinstance(session_id, str) or not session_id:
+        return
+    try:
+        user_id = int(subject)
+    except (TypeError, ValueError):
+        return
+
+    sesion = (
+        db.query(Sesion)
+        .filter(Sesion.id_sesion == session_id)
+        .with_for_update()
+        .first()
+    )
+    if not sesion or sesion.id_usuario != user_id or sesion.revocada_en is not None:
+        return
+
+    now = ahora()
+    sesion.revocada_en = now
+    registrar_evento_seguridad(
+        db=db,
+        accion="LOGOUT",
+        id_usuario=sesion.id_usuario,
+        id_objetivo=sesion.id_usuario,
+        ip=obtener_ip_cliente(request),
+    )
+    db.commit()
 
 
 @router.get(

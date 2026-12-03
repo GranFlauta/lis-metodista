@@ -12,6 +12,24 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+# Respuestas y errores de estas rutas nunca deben almacenarse en caché.
+RUTAS_AUTH_SIN_CACHE = frozenset(
+    {
+        "/api/auth/login",
+        "/api/auth/renovar",
+        "/api/auth/logout",
+        "/api/auth/me",
+    }
+)
+
+
+def _headers_error(request: Request, headers: dict[str, str] | None) -> dict[str, str]:
+    resultado = dict(headers or {})
+    path = request.url.path.rstrip("/") or "/"
+    if path in RUTAS_AUTH_SIN_CACHE:
+        resultado.setdefault("Cache-Control", "no-store")
+    return resultado
+
 
 class AppError(Exception):
     """Excepción base para errores controlados de la API."""
@@ -88,15 +106,6 @@ class ConflictoError(AppError):
         super().__init__(status.HTTP_409_CONFLICT, "CONFLICTO", mensaje, extra)
 
 
-class SesionIdentidadDistintaError(AppError):
-    def __init__(
-        self,
-        mensaje: str = "La identidad del token no coincide con la sesión de la cookie.",
-    ) -> None:
-        # Sin datos de identidad en el cuerpo: no revelar sujetos ni sesiones.
-        super().__init__(status.HTTP_409_CONFLICT, "SESION_IDENTIDAD_DISTINTA", mensaje)
-
-
 class PasswordDebilError(AppError):
     def __init__(self, mensaje: str) -> None:
         super().__init__(status.HTTP_422_UNPROCESSABLE_ENTITY, "PASSWORD_DEBIL", mensaje)
@@ -136,7 +145,7 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=exc.to_dict(),
-            headers=exc.headers,
+            headers=_headers_error(request, exc.headers),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -151,4 +160,5 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"codigo": "VALIDACION", "mensaje": mensaje},
+            headers=_headers_error(request, None),
         )

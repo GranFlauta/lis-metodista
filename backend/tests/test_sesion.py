@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.clock import ahora, set_simulated_time
 from app.core.config import settings
+from app.core.security import decode_access_token
 from app.models.session import LogSeguridad, Sesion
 from tests.base import IntegrationTestCase
 
@@ -153,51 +154,62 @@ class TestCicloVidaSesion(IntegrationTestCase):
         self.assertEqual(r.status_code, 401)
         self.assertEqual(r.json()["codigo"], "SESION_EXPIRADA")
 
-    def test_14_refresh_comportamiento_cabecera_y_sesion(self) -> None:
-        """14. refresh sin cabecera X-LIS-Client → 400; con sesión muerta → 401 y limpia cookie; con viva → 200 y cookie no cambia."""
+    def test_14_renovar_cabecera_sesion_y_expiracion(self) -> None:
+        """14. renovar sin X-LIS-Client → 400; con Bearer vigente → 200; con sesión muerta → 401."""
+        from app.core.security import create_access_token
+
         self.crear_usuario_test(usuario="refresher", password="PasswordSeguro123!")
         login_resp = self.client.post("/api/auth/login", json={"usuario": "refresher", "password": "PasswordSeguro123!"})
-        cookie_val = login_resp.cookies.get("refresh_token")
+        token = login_resp.json()["access_token"]
+        sesion = self.db.query(Sesion).first()
+        token_largo = create_access_token(
+            subject=sesion.id_usuario,
+            session_id=str(sesion.id_sesion),
+            role="BIOQUIMICO",
+            expires_delta=timedelta(hours=2),
+        )
 
         # 1. Sin cabecera X-LIS-Client: web -> 400 VALIDACION
-        r_no_header = self.client.post("/api/auth/refresh", cookies={"refresh_token": cookie_val})
+        r_no_header = self.client.post(
+            "/api/auth/renovar",
+            headers={"Authorization": f"Bearer {token}"},
+        )
         self.assertEqual(r_no_header.status_code, 400)
         self.assertEqual(r_no_header.json()["codigo"], "VALIDACION")
+        self.assertEqual(r_no_header.headers.get("cache-control"), "no-store")
 
-        # 2. Con cabecera y sesión viva -> 200
+        # 2. Con cabecera y sesión viva -> 200, sin Set-Cookie
         r_ok = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie_val},
-            headers={"X-LIS-Client": "web"},
+            "/api/auth/renovar",
+            headers={"Authorization": f"Bearer {token}", "X-LIS-Client": "web"},
         )
         self.assertEqual(r_ok.status_code, 200)
         self.assertIn("access_token", r_ok.json())
+        self.assertNotIn("set-cookie", r_ok.headers)
 
-        # 3. Refresh no cuenta como actividad humana; al llegar a 60 min vence y limpia la cookie.
+        # 3. Renovar no cuenta como actividad humana; al llegar a 60 min vence la sesión.
         set_simulated_time(ahora() + timedelta(minutes=60))
         r_muerta = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie_val},
-            headers={"X-LIS-Client": "web"},
+            "/api/auth/renovar",
+            headers={"Authorization": f"Bearer {token_largo}", "X-LIS-Client": "web"},
         )
         self.assertEqual(r_muerta.status_code, 401)
         self.assertEqual(r_muerta.json()["codigo"], "SESION_EXPIRADA")
-        self.assertIn('refresh_token=""', r_muerta.headers.get("set-cookie", ""))
+        self.assertEqual(r_muerta.headers.get("cache-control"), "no-store")
 
     def test_15_logout_revoca_sesion_e_invalida_token(self) -> None:
-        """15. logout revoca la sesión; usar el access token después → 401; logout repetido → 204."""
+        """15. logout revoca la sesión del Bearer; usar el access token después → 401; repetido → 204."""
         self.crear_usuario_test(usuario="saliente", password="PasswordSeguro123!")
         login_resp = self.client.post("/api/auth/login", json={"usuario": "saliente", "password": "PasswordSeguro123!"})
         token = login_resp.json()["access_token"]
-        cookie_val = login_resp.cookies.get("refresh_token")
 
         # Logout exitoso (204)
         r_logout = self.client.post(
             "/api/auth/logout",
-            cookies={"refresh_token": cookie_val},
-            headers={"X-LIS-Client": "web"},
+            headers={"X-LIS-Client": "web", "Authorization": f"Bearer {token}"},
         )
         self.assertEqual(r_logout.status_code, 204)
+        self.assertIn('refresh_token=""', r_logout.headers.get("set-cookie", ""))
 
         # Usar el access token posterior debe dar 401
         r_post = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
@@ -206,8 +218,7 @@ class TestCicloVidaSesion(IntegrationTestCase):
         # Logout repetido (idempotente) -> 204
         r_logout2 = self.client.post(
             "/api/auth/logout",
-            cookies={"refresh_token": cookie_val},
-            headers={"X-LIS-Client": "web"},
+            headers={"X-LIS-Client": "web", "Authorization": f"Bearer {token}"},
         )
         self.assertEqual(r_logout2.status_code, 204)
 
@@ -460,39 +471,58 @@ class TestCicloVidaSesion(IntegrationTestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["codigo"], "SESION_EXPIRADA")
 
-    def test_t5_02c_refresh_no_actualiza_actividad(self) -> None:
+    def test_t5_02c_renovar_no_actualiza_actividad(self) -> None:
+        from app.core.security import create_access_token
+
         usuario = self.crear_usuario_test(usuario="refresh_idle", rol="BIOQUIMICO")
-        login = self.client.post("/api/auth/login", json={"usuario": "refresh_idle", "password": "ClaveSegura123!"})
+        self.client.post("/api/auth/login", json={"usuario": "refresh_idle", "password": "ClaveSegura123!"})
         sesion = self.db.query(Sesion).filter(Sesion.id_usuario == usuario.id_usuario).first()
         actividad_inicial = sesion.ultima_actividad
-        cookie = login.cookies.get("refresh_token")
+        token = create_access_token(
+            subject=usuario.id_usuario,
+            session_id=str(sesion.id_sesion),
+            role="BIOQUIMICO",
+            expires_delta=timedelta(hours=3),
+        )
+        headers = {"Authorization": f"Bearer {token}", "X-LIS-Client": "web"}
         t0 = ahora()
 
         set_simulated_time(t0 + timedelta(seconds=3599))
-        response = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
-            headers={"X-LIS-Client": "web"},
-        )
+        response = self.client.post("/api/auth/renovar", headers=headers)
         self.assertEqual(response.status_code, 200)
         self.db.refresh(sesion)
         self.assertEqual(sesion.ultima_actividad, actividad_inicial)
 
         set_simulated_time(t0 + timedelta(minutes=60))
-        response_expirado = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
-            headers={"X-LIS-Client": "web"},
-        )
+        response_expirado = self.client.post("/api/auth/renovar", headers=headers)
         self.assertEqual(response_expirado.status_code, 401)
         self.assertEqual(response_expirado.json()["codigo"], "SESION_EXPIRADA")
 
-    def test_t5_02d_access_expirado_se_renueva_mientras_sesion_vigente(self) -> None:
+    def test_t5_02d_renovar_emite_token_nuevo_y_rechaza_access_vencido(self) -> None:
+        """Renovar exige un Bearer vigente: emite otro con el mismo sub/sid y nunca ignora exp."""
         settings.access_token_minutes = 1
         usuario = self.crear_usuario_test(usuario="token_corto", rol="BIOQUIMICO")
         login = self.client.post("/api/auth/login", json={"usuario": "token_corto", "password": "ClaveSegura123!"})
         token_anterior = login.json()["access_token"]
-        cookie = login.cookies.get("refresh_token")
+
+        set_simulated_time(ahora() + timedelta(seconds=30))
+        renovacion = self.client.post(
+            "/api/auth/renovar",
+            headers={"Authorization": f"Bearer {token_anterior}", "X-LIS-Client": "web"},
+        )
+        self.assertEqual(renovacion.status_code, 200)
+        token_nuevo = renovacion.json()["access_token"]
+        claims_anterior = decode_access_token(token_anterior)
+        claims_nuevo = decode_access_token(token_nuevo)
+        self.assertEqual(claims_nuevo["sub"], claims_anterior["sub"])
+        self.assertEqual(claims_nuevo["sid"], claims_anterior["sid"])
+        self.assertGreaterEqual(claims_nuevo["exp"], claims_anterior["exp"])
+
+        response_vigente = self.client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {token_nuevo}"},
+        )
+        self.assertEqual(response_vigente.status_code, 200)
 
         set_simulated_time(ahora() + timedelta(minutes=2))
         response_expirado = self.client.get(
@@ -501,18 +531,12 @@ class TestCicloVidaSesion(IntegrationTestCase):
         )
         self.assertEqual(response_expirado.status_code, 401)
 
-        renovacion = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie},
-            headers={"X-LIS-Client": "web"},
+        renovacion_vencida = self.client.post(
+            "/api/auth/renovar",
+            headers={"Authorization": f"Bearer {token_anterior}", "X-LIS-Client": "web"},
         )
-        self.assertEqual(renovacion.status_code, 200)
-        token_nuevo = renovacion.json()["access_token"]
-        response_vigente = self.client.get(
-            "/api/auth/me",
-            headers={"Authorization": f"Bearer {token_nuevo}"},
-        )
-        self.assertEqual(response_vigente.status_code, 200)
+        self.assertEqual(renovacion_vencida.status_code, 401)
+        self.assertEqual(renovacion_vencida.json()["codigo"], "SESION_EXPIRADA")
 
     def test_t5_03_cambiar_config_afecta_sesiones_ya_abiertas(self) -> None:
         """La API admin no puede modificar una política declarada por entorno."""
@@ -630,8 +654,8 @@ class TestCicloVidaSesion(IntegrationTestCase):
         self.assertEqual(r_get.json()["inactividad_min"], 60)
         self.assertEqual(r_get.json()["tope_absoluto_horas"], 24)
 
-    def test_t5_08_login_refresh_devuelven_config_y_heartbeat_segundos_restantes(self) -> None:
-        """8. login/refresh devuelven config_sesion; el heartbeat devuelve segundos_restantes_inactividad coherente."""
+    def test_t5_08_login_renovar_devuelven_config_y_heartbeat_segundos_restantes(self) -> None:
+        """8. login/renovar devuelven config_sesion; el heartbeat devuelve segundos_restantes_inactividad coherente."""
         self.crear_usuario_test(usuario="contrato_sesion", password="PasswordSeguro123!")
 
         # 1. Login devuelve config_sesion
@@ -641,15 +665,13 @@ class TestCicloVidaSesion(IntegrationTestCase):
         self.assertIn("config_sesion", data_login)
         self.assertIn("intervalo_latido_seg", data_login["config_sesion"])
         self.assertIn("inactividad_min", data_login["config_sesion"])
-        cookie_val = r_login.cookies.get("refresh_token")
         token = data_login["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # 2. Refresh devuelve config_sesion
+        # 2. Renovar devuelve config_sesion
         r_ref = self.client.post(
-            "/api/auth/refresh",
-            cookies={"refresh_token": cookie_val},
-            headers={"X-LIS-Client": "web"},
+            "/api/auth/renovar",
+            headers={**headers, "X-LIS-Client": "web"},
         )
         self.assertEqual(r_ref.status_code, 200)
         data_ref = r_ref.json()
