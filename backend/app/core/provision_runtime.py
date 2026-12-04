@@ -10,18 +10,31 @@ from psycopg import connect, sql
 RUNTIME_USER = "lis_runtime"
 
 
+def _puerto(url) -> int:
+    return url.port or 5432
+
+
 def validate_runtime_urls(runtime_url: str, migration_url: str) -> tuple[str, str, str]:
-    """Comprueba identidad y destino compartido sin abrir conexiones."""
+    """
+    Comprueba identidad y destino compartido sin abrir conexiones.
+
+    Fase 4 permite PostgreSQL gestionado (Supabase): el host ya no tiene que
+    ser el servicio interno `db`, pero runtime y migración deben apuntar
+    exactamente al mismo host, puerto, base y parámetros. Las credenciales
+    siguen siendo distintas y la identidad runtime nunca puede ser la
+    administrativa.
+    """
     try:
         runtime = urlsplit(runtime_url)
         migration = urlsplit(migration_url)
         same_target = (
             runtime.scheme == migration.scheme == "postgresql+psycopg"
-            and runtime.hostname == migration.hostname == "db"
-            and runtime.port in (None, 5432)
-            and migration.port in (None, 5432)
+            and bool(runtime.hostname)
+            and runtime.hostname == migration.hostname
+            and _puerto(runtime) == _puerto(migration)
             and runtime.path == migration.path
             and bool(runtime.path and runtime.path != "/")
+            and runtime.query == migration.query
         )
         valid = (
             same_target
@@ -29,13 +42,13 @@ def validate_runtime_urls(runtime_url: str, migration_url: str) -> tuple[str, st
             and migration.username not in (None, "", RUNTIME_USER)
             and bool(runtime.password)
             and bool(migration.password)
-            and not runtime.query and not runtime.fragment
-            and not migration.query and not migration.fragment
+            and not runtime.fragment
+            and not migration.fragment
         )
     except ValueError:
         valid = False
     if not valid:
-        raise ValueError("Las conexiones runtime/migración no cumplen la separación de identidades y destino interno.")
+        raise ValueError("Las conexiones runtime/migración no cumplen la separación de identidades y destino compartido.")
     return unquote(runtime.password or ""), unquote(migration.username or ""), runtime.path.lstrip("/")
 
 

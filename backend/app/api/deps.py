@@ -43,13 +43,20 @@ def obtener_ip_cliente(request: Request) -> str | None:
     Fase 3: la fuente normal es el peer de la conexión (request.client.host).
     X-Forwarded-For sólo se acepta cuando TRUST_PROXY_HEADERS=true, es decir,
     cuando la app está detrás de un proxy propio que sanea esa cabecera.
+
+    Fase 4: TRUSTED_PROXY_HOPS indica cuántos proxies propios añaden entradas
+    a X-Forwarded-For. Se toma la entrada situada a esa distancia desde la
+    derecha; así un cliente no puede falsificar la IP anteponiendo valores.
     """
     ip_raw = request.client.host.strip() if request.client and request.client.host else None
 
     if settings.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for")
         if xff:
-            ip_raw = xff.split(",")[0].strip()
+            entradas = [parte.strip() for parte in xff.split(",") if parte.strip()]
+            if entradas:
+                indice = min(settings.trusted_proxy_hops, len(entradas))
+                ip_raw = entradas[-indice]
 
     if not ip_raw:
         return None

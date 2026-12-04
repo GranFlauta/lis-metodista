@@ -9,6 +9,10 @@ Fase 3: el pool es configurable por entorno. Variables (valores por defecto):
 - DB_CONNECT_TIMEOUT=10 (segundos para abrir una conexión)
 - DB_POOL_TIMEOUT=10 (segundos de espera por una conexión libre del pool)
 El pre-ping queda siempre activo para descartar conexiones muertas.
+
+Fase 4: para PostgreSQL gestionado se puede fijar DB_SSLMODE
+(por ejemplo `require` en Supabase) y DB_SEARCH_PATH. En local ambos
+valores conservan el comportamiento anterior.
 """
 
 from collections.abc import Generator
@@ -35,8 +39,10 @@ def construir_connect_args(config: Settings) -> dict[str, Any]:
     """Argumentos de conexión derivados de la configuración efectiva."""
     connect_args: dict[str, Any] = {}
     if "postgresql" in config.database_url:
-        connect_args["options"] = "-csearch_path=laboratorio,public"
+        connect_args["options"] = f"-csearch_path={config.db_search_path}"
         connect_args["connect_timeout"] = config.db_connect_timeout
+        if config.db_sslmode:
+            connect_args["sslmode"] = config.db_sslmode
     return connect_args
 
 
