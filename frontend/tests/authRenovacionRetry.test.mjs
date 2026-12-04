@@ -21,6 +21,9 @@ const raizApi = new URL("../src/api/", import.meta.url);
 const generacionUrl = dataUrl(
   transpileModule(readFileSync(new URL("generacionSesion.ts", raizApi), "utf8")),
 );
+const urlApiUrl = dataUrl(
+  transpileModule(readFileSync(new URL("urlApi.ts", raizApi), "utf8")),
+);
 const renovacionUrl = dataUrl(
   transpileModule(readFileSync(new URL("renovacionSesion.ts", raizApi), "utf8")),
 );
@@ -29,7 +32,8 @@ const identidadUrl = dataUrl(
 );
 const clienteUrl = dataUrl(
   transpileModule(readFileSync(new URL("client.ts", raizApi), "utf8"))
-    .replaceAll('"./generacionSesion"', JSON.stringify(generacionUrl)),
+    .replaceAll('"./generacionSesion"', JSON.stringify(generacionUrl))
+    .replaceAll('"./urlApi"', JSON.stringify(urlApiUrl)),
 );
 const authUrl = dataUrl(
   transpileModule(readFileSync(new URL("auth.ts", raizApi), "utf8"))

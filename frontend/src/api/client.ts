@@ -8,6 +8,7 @@
  */
 
 import { generacionSesionVigente, obtenerGeneracionSesion } from "./generacionSesion";
+import { componerUrlApi } from "./urlApi";
 
 export interface ErrorResponse {
   codigo: string;
@@ -127,7 +128,10 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       headers.set("Content-Type", "application/json");
     }
 
-    const response = await fetch(endpoint, {
+    // VITE_API_BASE_URL se fija en el build de staging; vacío conserva el
+    // mismo origen del despliegue on-premise.
+    const url = componerUrlApi(endpoint, import.meta.env?.VITE_API_BASE_URL);
+    const response = await fetch(url, {
       ...fetchOptions,
       headers,
       credentials: "same-origin",
