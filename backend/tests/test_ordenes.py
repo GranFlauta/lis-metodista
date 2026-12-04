@@ -302,6 +302,15 @@ class TestOrdenesAPI(IntegrationTestCase):
         # Fijar reloj simulado a 2026-10-11
         set_simulated_time(date(2026, 10, 11))
 
+        # El token también debe emitirse bajo el reloj simulado. Reutilizar el
+        # creado en setUp equivaldría a presentar un JWT emitido en el futuro.
+        login_bio = self.client.post(
+            "/api/auth/login",
+            json={"usuario": "bioq_ordenes_1", "password": "PasswordBio123!"},
+        )
+        self.assertEqual(login_bio.status_code, 200)
+        self.bio_headers = {"Authorization": f"Bearer {login_bio.json()['access_token']}"}
+
         # Paciente con fecha_nacimiento = 2000-05-11 (exactamente 26 años, 5 meses)
         paciente = self.crear_paciente_test(ci="1818181", fecha_nacimiento=date(2000, 5, 11))
 

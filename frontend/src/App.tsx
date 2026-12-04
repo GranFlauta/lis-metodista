@@ -5,7 +5,14 @@
  */
 
 import React from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  RouterProvider,
+  createBrowserRouter,
+  createRoutesFromElements,
+} from "react-router-dom";
 import { AuthProvider } from "./features/auth/AuthProvider";
 import { RutaProtegida } from "./features/auth/RutaProtegida";
 import { LoginPage } from "./features/auth/LoginPage";
@@ -14,6 +21,8 @@ import { HomePage } from "./features/home/HomePage";
 import { UsuariosPage } from "./features/admin/UsuariosPage";
 import { ConfiguracionSesionPage } from "./features/admin/ConfiguracionSesionPage";
 import { PacientesPage } from "./features/pacientes/PacientesPage";
+import { CatalogoPage } from "./features/catalogo/CatalogoPage";
+import { EstadisticasPage } from "./features/estadisticas/EstadisticasPage";
 import { PacienteDetallePage } from "./features/pacientes/PacienteDetallePage";
 import { OrdenesPage } from "./features/ordenes/OrdenesPage";
 import { NuevaOrdenPage } from "./features/ordenes/NuevaOrdenPage";
@@ -23,13 +32,26 @@ import { InformesPage } from "./features/informes/InformesPage";
 import { InformeDetallePage } from "./features/informes/InformeDetallePage";
 import { PapeleraPage } from "./features/informes/PapeleraPage";
 import { Layout } from "./components/Layout";
+import { ConsultaInformesPage } from "./features/consulta/ConsultaInformesPage";
+import { TrazabilidadPage } from "./features/trazabilidad/TrazabilidadPage";
+import { useAuth } from "./features/auth/AuthProvider";
+import type { RolUsuario } from "./utils/roles";
 import "./index.css";
 
-export default function App() {
-  return (
-    <BrowserRouter>
-      <AuthProvider>
-        <Routes>
+const ROLES_CLINICOS: RolUsuario[] = ["ADMIN", "BIOQUIMICO", "JEFE_BIOQUIMICO"];
+const ROLES_SUPERVISION: RolUsuario[] = ["ADMIN", "JEFE_BIOQUIMICO"];
+
+function InicioSegunRol() {
+  const { usuario } = useAuth();
+  return usuario?.rol === "VISITANTE" ? <Navigate to="/consulta-informes" replace /> : <HomePage />;
+}
+
+const soloClinico = (elemento: React.ReactNode) =>
+  <RutaProtegida rolesPermitidos={ROLES_CLINICOS}>{elemento}</RutaProtegida>;
+
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<Outlet />}>
           {/* Ruta pública de login */}
           <Route path="/login" element={<LoginPage />} />
 
@@ -52,10 +74,13 @@ export default function App() {
               </RutaProtegida>
             }
           >
-            <Route index element={<HomePage />} />
-            <Route path="pacientes" element={<PacientesPage />} />
-            <Route path="pacientes/:id" element={<PacienteDetallePage />} />
-            <Route path="ordenes" element={<OrdenesPage />} />
+            <Route index element={<InicioSegunRol />} />
+            <Route path="consulta-informes" element={<ConsultaInformesPage />} />
+            <Route path="pacientes" element={soloClinico(<PacientesPage />)} />
+            <Route path="catalogo" element={soloClinico(<CatalogoPage />)} />
+            <Route path="estadisticas" element={soloClinico(<EstadisticasPage />)} />
+            <Route path="pacientes/:id" element={soloClinico(<PacienteDetallePage />)} />
+            <Route path="ordenes" element={soloClinico(<OrdenesPage />)} />
             <Route
               path="ordenes/nueva"
               element={
@@ -64,15 +89,16 @@ export default function App() {
                 </RutaProtegida>
               }
             />
-            <Route path="ordenes/:id" element={<OrdenDetallePage />} />
-            <Route path="ordenes/:id/captura" element={<CapturaResultadosPage />} />
-            <Route path="informes" element={<InformesPage />} />
-            <Route path="informes/:folio" element={<InformeDetallePage />} />
-            <Route path="papelera" element={<PapeleraPage />} />
+            <Route path="ordenes/:id" element={soloClinico(<OrdenDetallePage />)} />
+            <Route path="ordenes/:id/captura" element={soloClinico(<CapturaResultadosPage />)} />
+            <Route path="informes" element={soloClinico(<InformesPage />)} />
+            <Route path="informes/:folio" element={soloClinico(<InformeDetallePage />)} />
+            <Route path="papelera" element={soloClinico(<PapeleraPage />)} />
+            <Route path="trazabilidad" element={<RutaProtegida rolesPermitidos={ROLES_SUPERVISION}><TrazabilidadPage /></RutaProtegida>} />
             <Route
               path="admin/usuarios"
               element={
-                <RutaProtegida rolRequerido="ADMIN">
+                <RutaProtegida rolesPermitidos={ROLES_SUPERVISION}>
                   <UsuariosPage />
                 </RutaProtegida>
               }
@@ -89,8 +115,14 @@ export default function App() {
 
           {/* Redirección por defecto */}
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </AuthProvider>
-    </BrowserRouter>
+    </Route>,
+  ),
+);
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <RouterProvider router={router} />
+    </AuthProvider>
   );
 }

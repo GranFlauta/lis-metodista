@@ -17,6 +17,9 @@ __pycache__/
 # Variables de entorno y secretos
 .env
 backend/.env
+.env.test
+.env.recovery
+.env.runtime
 
 # Base de datos y logs locales
 *.sqlite3

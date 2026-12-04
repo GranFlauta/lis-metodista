@@ -1,13 +1,17 @@
 /**
  * Vista de Papelera y Reciclaje de Informes Oficiales (Fase 4).
  * Permite auditar qué informes fueron descartados, quién lo hizo, cuándo y por qué motivo.
- * Permite restaurar a estado 'RECICLAJE' con justificación obligatoria.
+ * Permite el movimiento permanente a Reciclaje con justificativo.
  */
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { getPapelera, restaurarDePapelera, PapeleraItem } from "../../api/informes";
+import { Icono } from "../../components/Icono";
+import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
+import { Link, useNavigate } from "react-router-dom";
+import { BotonTema } from "../../components/TemaProvider";
+import { getPapelera, moverAReciclaje, PapeleraItem } from "../../api/informes";
 
 export const PapeleraPage: React.FC = () => {
+  const navigate = useNavigate();
   const [items, setItems] = useState<PapeleraItem[]>([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -15,9 +19,9 @@ export const PapeleraPage: React.FC = () => {
   // Búsqueda
   const [busqueda, setBusqueda] = useState("");
 
-  // Modal Restauración
-  const [itemRestaurar, setItemRestaurar] = useState<PapeleraItem | null>(null);
-  const [motivoRestauracion, setMotivoRestauracion] = useState("");
+  // Modal para el movimiento permanente a Reciclaje
+  const [itemAReciclar, setItemAReciclar] = useState<PapeleraItem | null>(null);
+  const [motivoReciclaje, setMotivoReciclaje] = useState("");
   const [guardando, setGuardando] = useState(false);
   const [errorModal, setErrorModal] = useState<string | null>(null);
 
@@ -43,212 +47,214 @@ export const PapeleraPage: React.FC = () => {
     cargarPapelera();
   };
 
-  const handleAbrirRestaurar = (item: PapeleraItem) => {
-    setItemRestaurar(item);
-    setMotivoRestauracion("");
+  const handleAbrirReciclaje = (item: PapeleraItem) => {
+    setItemAReciclar(item);
+    setMotivoReciclaje("");
     setErrorModal(null);
   };
 
-  const handleEjecutarRestaurar = async () => {
-    if (!itemRestaurar) return;
-    if (motivoRestauracion.trim().length < 5) {
-      setErrorModal("El justificativo de restauración debe tener al menos 5 caracteres.");
+  const handleEjecutarReciclaje = async () => {
+    if (!itemAReciclar) return;
+    if (motivoReciclaje.trim().length < 5) {
+      setErrorModal("El justificativo debe tener al menos 5 caracteres.");
       return;
     }
 
     setGuardando(true);
     setErrorModal(null);
     try {
-      await restaurarDePapelera(itemRestaurar.folio, motivoRestauracion.trim());
-      setItemRestaurar(null);
+      await moverAReciclaje(
+        itemAReciclar.folio,
+        itemAReciclar.numero_version,
+        motivoReciclaje.trim(),
+      );
+      setItemAReciclar(null);
       cargarPapelera();
     } catch (err: any) {
-      setErrorModal(err?.mensaje || "Error al restaurar el informe.");
+      setErrorModal(err?.mensaje || "Error al mover el informe a Reciclaje.");
     } finally {
       setGuardando(false);
     }
   };
 
   return (
-    <div className="lis-page-container">
-      <div className="lis-page-header">
+    <div className="lis-page-container lis-trash-page">
+      <header className="lis-trash-page-header">
+        <button type="button" className="lis-new-order-back" onClick={() => navigate(-1)}>
+          <Icono nombre="flecha" size={16} />
+          ATRÁS
+        </button>
+        <h1>PAPELERA Y RECICLAJE</h1>
+        <div className="lis-trash-page-theme"><BotonTema soloIcono /></div>
+      </header>
+
+      <section className="lis-trash-policy" aria-labelledby="lis-trash-policy-title">
+        <Icono nombre="alerta" size={20} />
         <div>
-          <h1 className="lis-page-title">Papelera y Reciclaje de Informes</h1>
-          <p className="lis-page-subtitle">
-            Auditoría de informes oficiales desplazados o enviados a papelera con justificación registrada.
+          <h2 id="lis-trash-policy-title">TRAZABILIDAD E INMUTABILIDAD</h2>
+          <p>
+            Los informes con folio <strong>nunca se eliminan físicamente</strong>. Papelera y Reciclaje no los devuelven al historial vigente. Reciclaje es permanente; sus informes se consultan desde esta lista y se identifican como copias no oficiales.
           </p>
         </div>
-      </div>
+      </section>
 
-      {/* Alerta explicativa de inmutabilidad */}
-      <div
-        className="lis-alert lis-alert-info"
-        style={{ marginBottom: "16px", display: "flex", alignItems: "flex-start", gap: "10px" }}
-      >
-        <span style={{ fontSize: "18px" }}>ℹ️</span>
-        <div style={{ fontSize: "13px", lineHeight: "1.5" }}>
-          <strong>Política de Trazabilidad e Inmutabilidad (D-73 / D-74):</strong> Los informes médicos con folio oficial <strong>nunca se eliminan físicamente</strong> de la base de datos.
-          Al enviarse a la papelera, conservan su folio y su huella SHA-256. La restauración cambia su estado a <code>RECICLAJE</code> (permitiendo su visualización pero bloqueando la reimpresión oficial).
-        </div>
-      </div>
-
-      {/* Barra de Búsqueda */}
-      <div className="lis-card" style={{ marginBottom: "16px", padding: "12px 16px" }}>
-        <form onSubmit={handleBuscar} style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+      <form onSubmit={handleBuscar} className="lis-trash-search">
+        <label htmlFor="lis-trash-search-input">FILTRAR POR FOLIO, CI O NOMBRE DEL PACIENTE</label>
+        <div className="lis-trash-search-controls">
           <input
+            id="lis-trash-search-input"
             type="text"
             className="lis-input"
-            style={{ flex: 1 }}
             placeholder="Filtrar papelera por Folio, CI o nombre de paciente…"
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
           />
           <button type="submit" className="lis-btn lis-btn-primary">
-            Buscar
+            BUSCAR
           </button>
-        </form>
-      </div>
+        </div>
+      </form>
 
       {error && (
-        <div className="lis-alert lis-alert-error" style={{ marginBottom: "16px" }}>
+        <div className="lis-alert lis-alert-error" role="alert">
           {error}
         </div>
       )}
 
-      {/* Tabla de Papelera */}
-      <div className="lis-card" style={{ padding: 0, overflow: "hidden" }}>
+      <section className="lis-trash-results" aria-labelledby="lis-trash-results-title">
+        <header className="lis-trash-results-header">
+          <h2 id="lis-trash-results-title">INFORMES EN PAPELERA Y RECICLAJE</h2>
+          <span>{items.length} INFORMES</span>
+        </header>
         {cargando ? (
-          <div style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}>
-            Cargando papelera…
-          </div>
+          <CargaLaboratorio mensaje="Cargando papelera…" />
         ) : items.length === 0 ? (
-          <div style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}>
+          <div className="lis-trash-empty">
             No hay informes en papelera ni en reciclaje actualmente.
           </div>
         ) : (
-          <table className="lis-table">
-            <thead>
-              <tr>
-                <th>Folio</th>
-                <th>Versión</th>
-                <th>Paciente</th>
-                <th>CI</th>
-                <th>Fecha Modificación</th>
-                <th>Firmante Original</th>
-                <th>Motivo Auditado (Justificación)</th>
-                <th>Estado</th>
-                <th style={{ textAlign: "right" }}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((it) => (
-                <tr key={it.id_informe}>
-                  <td style={{ fontWeight: 700, fontFamily: "monospace", color: "var(--primary)" }}>
-                    {it.folio}
-                  </td>
-                  <td>
-                    <span className="lis-chip" style={{ fontSize: "11px" }}>
-                      V{it.numero_version}
-                    </span>
-                  </td>
-                  <td style={{ fontWeight: 600 }}>{it.paciente_nombre}</td>
-                  <td style={{ color: "var(--text-muted)", fontSize: "12px" }}>{it.paciente_ci || "S/CI"}</td>
-                  <td style={{ fontSize: "12px" }}>
-                    {new Date(it.fecha_papelera).toLocaleDateString("es-BO", {
-                      day: "2-digit",
-                      month: "2-digit",
-                      year: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </td>
-                  <td style={{ fontSize: "12.5px" }}>{it.firmante_nombre}</td>
-                  <td style={{ maxWidth: "260px", fontSize: "12.5px", color: "#334155" }}>
-                    <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={it.motivo_papelera || ""}>
-                      {it.motivo_papelera || "Sin justificación registrada"}
-                    </div>
-                  </td>
-                  <td>
-                    {it.estado === "PAPELERA" ? (
-                      <span className="lis-badge" style={{ backgroundColor: "#fee2e2", color: "#991b1b" }}>
-                        Papelera
-                      </span>
-                    ) : (
-                      <span className="lis-badge" style={{ backgroundColor: "#fef3c7", color: "#92400e" }}>
-                        Reciclaje
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: "right" }}>
-                    <div style={{ display: "inline-flex", gap: "6px" }}>
-                      <Link
-                        to={`/informes/${it.folio}`}
-                        className="lis-btn lis-btn-sm lis-btn-outline"
-                        title="Ver detalle del informe"
-                      >
-                        👁️ Ver
-                      </Link>
-
-                      {it.estado === "PAPELERA" && (
-                        <button
-                          type="button"
-                          className="lis-btn lis-btn-sm lis-btn-outline"
-                          style={{ color: "var(--success)", borderColor: "#86efac" }}
-                          onClick={() => handleAbrirRestaurar(it)}
-                          title="Restaurar a estado Reciclaje con justificativo"
-                        >
-                          ♻️ Restaurar
-                        </button>
-                      )}
-                    </div>
-                  </td>
+          <div className="lis-table-responsive lis-trash-table-wrap">
+            <table className="lis-table lis-trash-table">
+              <colgroup>
+                <col style={{ width: "10%" }} />
+                <col style={{ width: "5%" }} />
+                <col style={{ width: "15%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "19%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "13%" }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>FOLIO</th>
+                  <th>VERSIÓN</th>
+                  <th>PACIENTE</th>
+                  <th>CI</th>
+                  <th>FECHA MODIFICACIÓN</th>
+                  <th>FIRMANTE ORIGINAL</th>
+                  <th>MOTIVO AUDITADO (JUSTIFICACIÓN)</th>
+                  <th>ESTADO</th>
+                  <th>ACCIONES</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+              </thead>
+              <tbody>
+                {items.map((it) => (
+                  <tr key={it.id_informe}>
+                    <td className="lis-trash-folio">{it.folio}</td>
+                    <td>V{it.numero_version}</td>
+                    <td className="lis-trash-patient">{it.paciente_nombre}</td>
+                    <td>{it.paciente_ci || "S/CI"}</td>
+                    <td>
+                      {new Date(it.fecha_papelera).toLocaleDateString("es-BO", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </td>
+                    <td>{it.firmante_nombre}</td>
+                    <td>
+                      <div className="lis-trash-reason" title={it.motivo_papelera || ""}>
+                        {it.motivo_papelera || "Sin justificación registrada"}
+                      </div>
+                    </td>
+                    <td className="lis-trash-state-cell" data-state={it.estado}>
+                      {it.estado === "PAPELERA" ? "PAPELERA" : "RECICLAJE"}
+                    </td>
+                    <td className="lis-trash-action-cell">
+                      <div className="lis-trash-actions">
+                        <Link
+                          to={`/informes/${it.folio}?version=${it.numero_version}`}
+                          className="lis-btn lis-btn-sm lis-btn-outline"
+                          title="Ver detalle del informe"
+                        >
+                          <Icono nombre="ojo" size={14} /> VER
+                        </Link>
 
-      {/* Modal Restaurar */}
-      {itemRestaurar && (
-        <div className="lis-modal-overlay">
-          <div className="lis-modal-card" style={{ maxWidth: "500px" }}>
-            <div className="lis-modal-header">
-              <h3 className="lis-modal-title">
-                Restaurar Informe {itemRestaurar.folio} a RECICLAJE
+                        {it.estado === "PAPELERA" && (
+                          <button
+                            type="button"
+                            className="lis-btn lis-btn-sm lis-trash-move-btn"
+                            onClick={() => handleAbrirReciclaje(it)}
+                            title="Mover permanentemente a Reciclaje con justificativo"
+                          >
+                            MOVER A RECICLAJE
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Modal para mover a Reciclaje */}
+      {itemAReciclar && (
+        <div className="lis-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lis-trash-modal-title">
+          <div className="lis-modal-card lis-trash-modal-card">
+            <div className="lis-modal-header lis-trash-modal-header">
+              <h3 className="lis-modal-title" id="lis-trash-modal-title">
+                Mover Informe {itemAReciclar.folio} V{itemAReciclar.numero_version} a RECICLAJE
               </h3>
               <button
                 type="button"
                 className="lis-btn-icon"
-                onClick={() => setItemRestaurar(null)}
+                onClick={() => setItemAReciclar(null)}
                 disabled={guardando}
+                aria-label="Cerrar"
               >
                 ✕
               </button>
             </div>
 
             <div className="lis-modal-body">
-              <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "12px" }}>
-                El informe pasará al estado <code>RECICLAJE</code>. Podrá ser consultado en pantalla pero la reimpresión oficial quedará bloqueada según la norma clínica D-74.
+              <p className="lis-trash-modal-note">
+                El informe pasará permanentemente a <code>RECICLAJE</code>. No volverá al historial vigente ni podrá ser base de una corrección.
               </p>
 
               {errorModal && (
-                <div className="lis-alert lis-alert-error" style={{ marginBottom: "12px", fontSize: "12.5px" }}>
+                <div className="lis-alert lis-alert-error lis-trash-modal-error" role="alert">
                   {errorModal}
                 </div>
               )}
 
               <div className="lis-form-group">
-                <label className="lis-label" htmlFor="motivo-restauracion-input">
-                  Motivo de restauración obligatoria <span style={{ color: "var(--error)" }}>*</span>:
+                <label className="lis-label" htmlFor="motivo-reciclaje-input">
+                  Justificativo obligatorio <span style={{ color: "var(--error)" }}>*</span>:
                 </label>
                 <textarea
-                  id="motivo-restauracion-input"
-                  className="lis-textarea"
+                  id="motivo-reciclaje-input"
+                  className="lis-textarea lis-trash-reason-input"
                   rows={4}
-                  placeholder="Explique el motivo por el cual se recupera este informe clínico (mínimo 5 caracteres)…"
-                  value={motivoRestauracion}
-                  onChange={(e) => setMotivoRestauracion(e.target.value)}
+                  placeholder="Explique el motivo para moverlo a Reciclaje (mínimo 5 caracteres)…"
+                  value={motivoReciclaje}
+                  onChange={(e) => setMotivoReciclaje(e.target.value)}
                   disabled={guardando}
                 />
               </div>
@@ -258,7 +264,7 @@ export const PapeleraPage: React.FC = () => {
               <button
                 type="button"
                 className="lis-btn lis-btn-outline"
-                onClick={() => setItemRestaurar(null)}
+                onClick={() => setItemAReciclar(null)}
                 disabled={guardando}
               >
                 Cancelar
@@ -266,10 +272,10 @@ export const PapeleraPage: React.FC = () => {
               <button
                 type="button"
                 className="lis-btn lis-btn-primary"
-                onClick={handleEjecutarRestaurar}
-                disabled={guardando || motivoRestauracion.trim().length < 5}
+                onClick={handleEjecutarReciclaje}
+                disabled={guardando || motivoReciclaje.trim().length < 5}
               >
-                {guardando ? "Restaurando…" : "Confirmar Restauración"}
+                {guardando ? "Moviendo…" : "Confirmar movimiento"}
               </button>
             </div>
           </div>

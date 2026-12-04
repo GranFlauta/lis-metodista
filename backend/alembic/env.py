@@ -16,8 +16,8 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Overwrite sqlalchemy.url dynamically with application settings or environment override
-db_url = os.environ.get("DATABASE_URL") or settings.database_url
+# Las migraciones usan una identidad distinta de la conexión cotidiana de la API.
+db_url = os.environ.get("MIGRATION_DATABASE_URL") or os.environ.get("DATABASE_URL") or settings.database_url
 config.set_main_option("sqlalchemy.url", db_url)
 
 target_metadata = Base.metadata

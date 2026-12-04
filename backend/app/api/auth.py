@@ -1,11 +1,11 @@
 """
-Endpoints de autenticación y gestión de sesiones para FastAPI (Fase 1).
-Implementa estrictamente PROMPT_FASE_1.md §5 y §6.2:
-- POST /api/auth/login: Normalización, dummy hash para igualar tiempos, 423 CUENTA_BLOQUEADA,
-  401 CREDENCIALES_INVALIDAS, emisión de JWT y cookie refresh (Path=/api/auth).
-- POST /api/auth/refresh: Validación de cabecera X-LIS-Client: web, comprobación de sesión viva.
-- POST /api/auth/heartbeat: 204 No Content, actualiza exclusivamente ultimo_latido.
-- POST /api/auth/logout: 204 No Content, cabecera X-LIS-Client, revocación y borrado de cookie.
+Endpoints de autenticación y gestión de sesiones para FastAPI (Fase 2B).
+Contrato vigente:
+- POST /api/auth/login: autentica, crea una sesión nueva y emite el access token.
+  No emite cookie de refresh ni revoca sesiones anteriores.
+- POST /api/auth/renovar: renueva el access token de la sesión del Bearer vigente.
+- POST /api/auth/heartbeat: actualiza ultimo_latido y registra actividad solo si el usuario la reporta.
+- POST /api/auth/logout: 204 No Content, revoca la sesión del Bearer y borra la cookie heredada.
 - GET /api/auth/me: 200 con datos del usuario autenticado.
 - POST /api/auth/cambiar-password: 204 No Content, valida clave actual, valida política clínica (422),
   revoca las demás sesiones del usuario y actualiza estado.
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
-from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, Request, Response, status
 from sqlalchemy import func
@@ -28,25 +27,28 @@ from app.api.deps import (
     require_auth,
 )
 from app.core.clock import ahora
-from app.core.config import es_modo_demo, settings
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import (
+    ConflictoError,
     CredencialesInvalidasError,
     CuentaBloqueadaError,
     PasswordDebilError,
     SesionExpiradaError,
     ValidacionError,
 )
+from app.core.rate_limit import limitar_login, limitar_renovar
 from app.core.security import (
     check_password_policy,
     create_access_token,
+    decode_access_token,
     generate_refresh_token,
     get_password_hash,
-    hash_token,
+    TokenExpiredError,
+    TokenInvalidError,
     verify_dummy_password,
     verify_password,
 )
-from app.models.result import LaboratorioConfig
 from app.models.session import Sesion
 from app.models.user import Usuario
 from app.schemas.auth import (
@@ -57,21 +59,28 @@ from app.schemas.auth import (
     LoginRequest,
     MeResponse,
     SesionConfigResponse,
-    SesionConfigUpdateRequest,
     TokenResponse,
     UsuarioResumenResponse,
 )
 from app.services.sesion_config_service import (
-    CLAVE_INACTIVIDAD,
-    CLAVE_INTERVALO,
-    CLAVE_MUERTA,
-    CLAVE_TOPE,
-    invalidar_cache_config_sesion,
     obtener_config_sesion,
 )
+from app.services.session_policy import registrar_actividad_humana
 
 REFRESH_COOKIE_NAME = "refresh_token"
 REFRESH_COOKIE_PATH = "/api/auth"
+
+
+def _borrar_cookie_heredada(response: Response) -> None:
+    """Elimina la cookie de refresh de versiones anteriores; ya no se emite."""
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+    )
+
 
 router = APIRouter(prefix="/api/auth", tags=["Autenticación"])
 
@@ -81,6 +90,7 @@ router = APIRouter(prefix="/api/auth", tags=["Autenticación"])
     response_model=TokenResponse,
     summary="Iniciar sesión (Login)",
     description="Valida credenciales, aplica bloqueo temporal y emite tokens.",
+    dependencies=[Depends(limitar_login)],
 )
 def login(
     login_data: LoginRequest,
@@ -88,6 +98,8 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ) -> TokenResponse:
+    # C4: las respuestas de autenticación no deben almacenarse en caché.
+    response.headers["Cache-Control"] = "no-store"
     ip_cliente = obtener_ip_cliente(request)
     now = ahora()
 
@@ -186,11 +198,12 @@ def login(
         detalle={"user_agent": request.headers.get("user-agent")},
     )
 
-    # Crear fila en sesiones (expira_en = ahora + sesion_tope_absoluto_horas)
-    raw_refresh_token, refresh_hash = generate_refresh_token()
+    # Fase 2B: el login crea una sesión nueva y no revoca ninguna sesión
+    # anterior. El refresh_hash satisface el esquema, pero el token opaco
+    # generado no se emite ni se guarda en el navegador.
+    _token_no_emitido, refresh_hash = generate_refresh_token()
     config_sesion = obtener_config_sesion(db)
-    horas_tope = 8760 if es_modo_demo() else config_sesion.tope_absoluto_horas
-    expira_en = now + timedelta(hours=horas_tope)
+    expira_en = now + timedelta(hours=settings.session_absolute_timeout_hours)
 
     sesion = Sesion(
         id_usuario=usuario_db.id_usuario,
@@ -216,15 +229,8 @@ def login(
         role=rol_nombre,
     )
 
-    # Cookie refresh (§5): httpOnly, Secure, SameSite=Strict, Path=/api/auth, sin Max-Age
-    response.set_cookie(
-        key=REFRESH_COOKIE_NAME,
-        value=raw_refresh_token,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-        path=REFRESH_COOKIE_PATH,
-    )
+    # Cookie heredada: se borra siempre; el token vive sólo en memoria.
+    _borrar_cookie_heredada(response)
 
     usuario_resumen = UsuarioResumenResponse(
         id_usuario=usuario_db.id_usuario,
@@ -233,9 +239,9 @@ def login(
         apellido_paterno=usuario_db.apellido_paterno,
         apellido_materno=usuario_db.apellido_materno,
         rol=rol_nombre,
+        escritura_habilitada=usuario_db.escritura_habilitada,
     )
 
-    inactividad_min = 1440 if es_modo_demo() else config_sesion.inactividad_min
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
@@ -244,110 +250,66 @@ def login(
         usuario=usuario_resumen,
         config_sesion=ConfigSesionResumenResponse(
             intervalo_latido_seg=config_sesion.intervalo_latido_seg,
-            inactividad_min=inactividad_min,
+            inactividad_min=config_sesion.inactividad_min,
         ),
     )
 
 
 @router.post(
-    "/refresh",
+    "/renovar",
     response_model=TokenResponse,
-    summary="Renovar Access Token",
-    description="Exige cabecera X-LIS-Client: web y cookie refresh token válida.",
+    summary="Renovar Access Token de la sesión vigente",
+    description=(
+        "Exige X-LIS-Client: web y un Bearer vigente. Conserva el mismo sub/sid, "
+        "emite iat/exp nuevos y no emite ni modifica cookies."
+    ),
+    dependencies=[Depends(limitar_renovar)],
 )
-def refresh_token(
+def renovar_access_token(
     request: Request,
     response: Response,
     x_lis_client: str | None = Header(default=None, alias="X-LIS-Client"),
+    current_user: Usuario = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    # CSRF check (§5 y §6.1)
+    response.headers["Cache-Control"] = "no-store"
+
     if x_lis_client != "web":
         raise ValidacionError("Cabecera X-LIS-Client: web requerida.")
 
-    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
-    if not raw_refresh:
-        raise SesionExpiradaError("Cookie de refresh token ausente.")
+    sesion: Sesion | None = getattr(request.state, "sesion_actual", None)
+    if not sesion:
+        raise SesionExpiradaError("Sesión no encontrada.")
 
-    now = ahora()
-    ip_cliente = obtener_ip_cliente(request)
-    ref_hash = hash_token(raw_refresh)
-
-    sesion = db.query(Sesion).filter(Sesion.refresh_hash == ref_hash).first()
-
-    # Validar sesión viva (§5, T5)
-    config_sesion = obtener_config_sesion(db)
-    esta_viva = True
-    if not sesion or sesion.revocada_en is not None:
-        esta_viva = False
-    elif not es_modo_demo() and sesion.expira_en and (sesion.expira_en.replace(tzinfo=now.tzinfo) if sesion.expira_en.tzinfo is None else sesion.expira_en) <= now:
-        esta_viva = False
-    elif not es_modo_demo():
-        ultimo_latido_tz = sesion.ultimo_latido.replace(tzinfo=now.tzinfo) if sesion.ultimo_latido.tzinfo is None else sesion.ultimo_latido
-        if (now - ultimo_latido_tz).total_seconds() > config_sesion.muerta_tras_seg:
-            esta_viva = False
-        else:
-            ultima_act_tz = sesion.ultima_actividad.replace(tzinfo=now.tzinfo) if sesion.ultima_actividad.tzinfo is None else sesion.ultima_actividad
-            if (now - ultima_act_tz).total_seconds() > (config_sesion.inactividad_min * 60):
-                esta_viva = False
-
-    if not esta_viva:
-        if sesion and sesion.revocada_en is None:
-            sesion.revocada_en = now
-            registrar_evento_seguridad(
-                db=db,
-                accion="SESION_EXPIRADA",
-                id_usuario=sesion.id_usuario,
-                id_objetivo=sesion.id_usuario,
-                ip=ip_cliente,
-                detalle={"motivo": "Refresh sobre sesión no viva."},
-            )
-            db.commit()
-
-        # Limpiar cookie ante sesión expirada (§6.2)
-        response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        delete_header = 'refresh_token=""; Path=/api/auth; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-        raise SesionExpiradaError("La sesión ha expirado.", headers={"Set-Cookie": delete_header})
-
-    usuario = db.query(Usuario).filter(Usuario.id_usuario == sesion.id_usuario).first()
-    if not usuario or not usuario.activo:
-        sesion.revocada_en = now
-        db.commit()
-        response.delete_cookie(key=REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
-        delete_header = 'refresh_token=""; Path=/api/auth; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
-        raise SesionExpiradaError("Usuario inactivo.", headers={"Set-Cookie": delete_header})
-
-    # La reactivación renueva la actividad y el último latido
-    sesion.ultima_actividad = now
-    sesion.ultimo_latido = now
-    db.commit()
-
-    rol_nombre = usuario.rol.nombre if usuario.rol else "BIOQUIMICO"
+    # require_auth ya validó la firma, la vigencia de `exp`, la sesión y que
+    # el `sub` del Bearer corresponda al dueño de la sesión (`sid`).
+    rol_nombre = current_user.rol.nombre if current_user.rol else "BIOQUIMICO"
     nuevo_access_token = create_access_token(
-        subject=str(usuario.id_usuario),
+        subject=str(current_user.id_usuario),
         session_id=str(sesion.id_sesion),
         role=rol_nombre,
     )
 
     usuario_resumen = UsuarioResumenResponse(
-        id_usuario=usuario.id_usuario,
-        usuario=usuario.usuario,
-        nombres=usuario.nombres,
-        apellido_paterno=usuario.apellido_paterno,
-        apellido_materno=usuario.apellido_materno,
+        id_usuario=current_user.id_usuario,
+        usuario=current_user.usuario,
+        nombres=current_user.nombres,
+        apellido_paterno=current_user.apellido_paterno,
+        apellido_materno=current_user.apellido_materno,
         rol=rol_nombre,
+        escritura_habilitada=current_user.escritura_habilitada,
     )
 
-    inactividad_min = 1440 if es_modo_demo() else config_sesion.inactividad_min
+    config_sesion = obtener_config_sesion(db)
     return TokenResponse(
         access_token=nuevo_access_token,
         token_type="bearer",
         expires_in=settings.access_token_minutes * 60,
-        debe_cambiar_password=usuario.debe_cambiar_password,
+        debe_cambiar_password=current_user.debe_cambiar_password,
         usuario=usuario_resumen,
         config_sesion=ConfigSesionResumenResponse(
             intervalo_latido_seg=config_sesion.intervalo_latido_seg,
-            inactividad_min=inactividad_min,
+            inactividad_min=config_sesion.inactividad_min,
         ),
     )
 
@@ -375,13 +337,12 @@ def heartbeat(
 
     sesion.ultimo_latido = now
     if actividad:
-        sesion.ultima_actividad = now
+        registrar_actividad_humana(sesion, now)
     db.commit()
 
     config_sesion = obtener_config_sesion(db)
-    if es_modo_demo():
-        segundos_restantes = 86400  # 24 horas en modo demo para evitar interrupciones en presentaciones
-    else:
+    segundos_restantes = None
+    if config_sesion.inactividad_min is not None:
         limite_inactividad_seg = config_sesion.inactividad_min * 60
         ultima_act_tz = sesion.ultima_actividad.replace(tzinfo=now.tzinfo) if sesion.ultima_actividad.tzinfo is None else sesion.ultima_actividad
         segundos_inactivo = (now - ultima_act_tz).total_seconds()
@@ -397,7 +358,7 @@ def heartbeat(
     "/logout",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Cerrar sesión (Logout)",
-    description="Revoca la sesión activa y borra la cookie refresh. Idempotente (204).",
+    description="Revoca la sesión identificada por el Bearer y borra la cookie heredada. Idempotente (204).",
 )
 def logout(
     request: Request,
@@ -405,36 +366,54 @@ def logout(
     x_lis_client: str | None = Header(default=None, alias="X-LIS-Client"),
     db: Session = Depends(get_db),
 ) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
     if x_lis_client != "web":
         raise ValidacionError("Cabecera X-LIS-Client: web requerida.")
 
-    raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME)
-    if raw_refresh:
-        ref_hash = hash_token(raw_refresh)
-        sesion = (
-            db.query(Sesion)
-            .filter(Sesion.refresh_hash == ref_hash, Sesion.revocada_en.is_(None))
-            .first()
-        )
-        if sesion:
-            now = ahora()
-            sesion.revocada_en = now
-            registrar_evento_seguridad(
-                db=db,
-                accion="LOGOUT",
-                id_usuario=sesion.id_usuario,
-                id_objetivo=sesion.id_usuario,
-                ip=obtener_ip_cliente(request),
-            )
-            db.commit()
+    # La cookie de refresh ya no autentica ni identifica sesiones: sólo se
+    # elimina la cookie heredada de versiones anteriores.
+    _borrar_cookie_heredada(response)
 
-    response.delete_cookie(
-        key=REFRESH_COOKIE_NAME,
-        path=REFRESH_COOKIE_PATH,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
+    auth_header = request.headers.get("authorization")
+    if not auth_header or not auth_header.lower().startswith("bearer "):
+        return
+
+    token_bearer = auth_header.split(" ", 1)[1].strip()
+    try:
+        payload = decode_access_token(token_bearer)
+    except (TokenExpiredError, TokenInvalidError):
+        # Logout idempotente: un Bearer vencido o inválido no produce error.
+        return
+
+    session_id = payload.get("sid")
+    subject = payload.get("sub")
+    if not isinstance(session_id, str) or not session_id:
+        return
+    try:
+        user_id = int(subject)
+    except (TypeError, ValueError):
+        return
+
+    sesion = (
+        db.query(Sesion)
+        .filter(Sesion.id_sesion == session_id)
+        .with_for_update()
+        .first()
     )
+    if not sesion or sesion.id_usuario != user_id or sesion.revocada_en is not None:
+        return
+
+    now = ahora()
+    sesion.revocada_en = now
+    registrar_evento_seguridad(
+        db=db,
+        accion="LOGOUT",
+        id_usuario=sesion.id_usuario,
+        id_objetivo=sesion.id_usuario,
+        ip=obtener_ip_cliente(request),
+    )
+    db.commit()
 
 
 @router.get(
@@ -444,8 +423,11 @@ def logout(
     description="Retorna el perfil del usuario activo en la sesión actual.",
 )
 def get_me(
+    response: Response,
     current_user: Usuario = Depends(require_auth),
 ) -> MeResponse:
+    # C4: /me no debe almacenarse en caché.
+    response.headers["Cache-Control"] = "no-store"
     rol_nombre = current_user.rol.nombre if current_user.rol else "BIOQUIMICO"
     return MeResponse(
         id_usuario=current_user.id_usuario,
@@ -455,6 +437,7 @@ def get_me(
         apellido_materno=current_user.apellido_materno,
         rol=rol_nombre,
         debe_cambiar_password=current_user.debe_cambiar_password,
+        escritura_habilitada=current_user.escritura_habilitada,
     )
 
 
@@ -528,7 +511,7 @@ admin_config_router = APIRouter(prefix="/api/admin/configuracion", tags=["Config
     "/sesion",
     response_model=SesionConfigResponse,
     summary="Consultar configuración de sesión (solo ADMIN)",
-    description="Devuelve los 4 parámetros vigentes de sesión configurados en laboratorio_config.",
+    description="Devuelve la política efectiva de sesión configurada en el entorno del backend.",
 )
 def get_config_sesion(
     current_user: Usuario = Depends(require_admin),
@@ -536,124 +519,21 @@ def get_config_sesion(
 ) -> SesionConfigResponse:
     cfg = obtener_config_sesion(db)
     return SesionConfigResponse(
-        sesion_intervalo_latido_seg=cfg.intervalo_latido_seg,
-        sesion_muerta_tras_seg=cfg.muerta_tras_seg,
-        sesion_inactividad_min=cfg.inactividad_min,
-        sesion_tope_absoluto_horas=cfg.tope_absoluto_horas,
+        modo_produccion=cfg.modo_produccion,
+        intervalo_latido_seg=cfg.intervalo_latido_seg,
+        inactividad_min=cfg.inactividad_min,
+        tope_absoluto_horas=cfg.tope_absoluto_horas,
     )
 
 
 @admin_config_router.put(
     "/sesion",
-    response_model=SesionConfigResponse,
-    summary="Modificar configuración de sesión (solo ADMIN)",
-    description="Valida rangos según D35-02, actualiza laboratorio_config, invalida caché y audita.",
+    summary="Rechazar modificación de política de sesión (solo ADMIN)",
+    description="La política de sesión se configura mediante variables de entorno.",
 )
 def put_config_sesion(
-    body: SesionConfigUpdateRequest,
-    request: Request,
     current_user: Usuario = Depends(require_admin),
-    db: Session = Depends(get_db),
-) -> SesionConfigResponse:
-    intervalo = body.sesion_intervalo_latido_seg
-    muerta = body.sesion_muerta_tras_seg
-    inactividad = body.sesion_inactividad_min
-    tope = body.sesion_tope_absoluto_horas
-
-    if intervalo is None or muerta is None or inactividad is None or tope is None:
-        raise ValidacionError("Faltan campos obligatorios en la configuración de sesión.")
-
-    # Validaciones de rango (D35-02 / Test 5):
-    # - Intervalo de latido: 10–120 s
-    if intervalo < 10 or intervalo > 120:
-        raise ValidacionError(
-            f"El intervalo de latido debe estar entre 10 y 120 segundos (sesion_intervalo_latido_seg: [10, 120]). Recibido: {intervalo}"
-        )
-
-    # - Sesión muerta sin latido: >= 3x intervalo y <= 1800 s
-    min_muerta = 3 * intervalo
-    if muerta < min_muerta or muerta > 1800:
-        raise ValidacionError(
-            f"El tiempo de sesión muerta sin latido debe ser >= 3× el intervalo ({min_muerta} s) y <= 1800 s (sesion_muerta_tras_seg: [{min_muerta}, 1800]). Recibido: {muerta}"
-        )
-
-    # - Inactividad: 5–480 min
-    if inactividad < 5 or inactividad > 480:
-        raise ValidacionError(
-            f"El tiempo de inactividad debe estar entre 5 y 480 minutos (sesion_inactividad_min: [5, 480]). Recibido: {inactividad}"
-        )
-
-    # - Tope absoluto: 1–24 h
-    if tope < 1 or tope > 24:
-        raise ValidacionError(
-            f"El tope absoluto de sesión debe estar entre 1 y 24 horas (sesion_tope_absoluto_horas: [1, 24]). Recibido: {tope}"
-        )
-
-    # Leer valores antes de guardar (usando fallback de settings si no existen en BD)
-    filas = db.query(LaboratorioConfig).filter(LaboratorioConfig.clave.in_([
-        CLAVE_INTERVALO, CLAVE_MUERTA, CLAVE_INACTIVIDAD, CLAVE_TOPE
-    ])).all()
-    mapa_db = {f.clave: f.valor for f in filas}
-
-    def _val_antes(clave: str, def_val: int) -> int:
-        raw = mapa_db.get(clave)
-        if raw is None:
-            return def_val
-        try:
-            return int(str(raw).strip())
-        except (ValueError, TypeError):
-            return def_val
-
-    antes = {
-        CLAVE_INTERVALO: _val_antes(CLAVE_INTERVALO, settings.heartbeat_interval_seconds),
-        CLAVE_MUERTA: _val_antes(CLAVE_MUERTA, settings.session_dead_after_seconds),
-        CLAVE_INACTIVIDAD: _val_antes(CLAVE_INACTIVIDAD, settings.idle_timeout_minutes),
-        CLAVE_TOPE: _val_antes(CLAVE_TOPE, settings.absolute_session_hours),
-    }
-    despues = {
-        CLAVE_INTERVALO: intervalo,
-        CLAVE_MUERTA: muerta,
-        CLAVE_INACTIVIDAD: inactividad,
-        CLAVE_TOPE: tope,
-    }
-
-    # Guardar en laboratorio_config
-    ahora_ts = ahora()
-    nuevos_valores = [
-        (CLAVE_INTERVALO, str(intervalo)),
-        (CLAVE_MUERTA, str(muerta)),
-        (CLAVE_INACTIVIDAD, str(inactividad)),
-        (CLAVE_TOPE, str(tope)),
-    ]
-    for clave, val_str in nuevos_valores:
-        fila = db.query(LaboratorioConfig).filter(LaboratorioConfig.clave == clave).first()
-        if fila:
-            fila.valor = val_str
-            fila.actualizado_en = ahora_ts
-        else:
-            db.add(LaboratorioConfig(clave=clave, valor=val_str, actualizado_en=ahora_ts))
-
-    # Registrar evento CONFIG_SESION_EDITADA con detalle {campo: {antes, despues}}
-    detalle = {
-        clave: {"antes": antes[clave], "despues": despues[clave]}
-        for clave in [CLAVE_INTERVALO, CLAVE_MUERTA, CLAVE_INACTIVIDAD, CLAVE_TOPE]
-    }
-    registrar_evento_seguridad(
-        db=db,
-        accion="CONFIG_SESION_EDITADA",
-        id_usuario=current_user.id_usuario,
-        id_objetivo=None,
-        ip=obtener_ip_cliente(request),
-        detalle=detalle,
-    )
-    db.commit()
-
-    # Invalidar caché en memoria
-    invalidar_cache_config_sesion()
-
-    return SesionConfigResponse(
-        sesion_intervalo_latido_seg=intervalo,
-        sesion_muerta_tras_seg=muerta,
-        sesion_inactividad_min=inactividad,
-        sesion_tope_absoluto_horas=tope,
+) -> None:
+    raise ConflictoError(
+        "La política de sesión se configura en las variables de entorno del backend y requiere reiniciarlo."
     )

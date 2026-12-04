@@ -1,12 +1,14 @@
 /**
- * Cliente HTTP para el sistema LIS Laboratorio Clínico.
- * Implementa estrictamente PROMPT_FASE_1.md §5 y §9:
- * - Token JWT almacenado EXCLUSIVAMENTE en memoria (sin almacenamiento persistente en cliente).
- * - Envío automático de cabecera X-LIS-Client: web en refresh y logout.
- * - Credenciales (cookies) en include para la cookie refresh SameSite=Strict.
- * - Reintento automático ante 401 SESION_EXPIRADA (un intento con /api/auth/refresh).
- * - Manejo de 403 DEBE_CAMBIAR_PASSWORD redirigiendo a /cambiar-password.
+ * Cliente HTTP del sistema LIS (Fase 2B: sesión por pestaña).
+ * - Token JWT EXCLUSIVAMENTE en memoria; sin storage ni cookies propias.
+ * - Sin cookie de refresh y sin reintentos automáticos.
+ * - Cualquier 401 autenticado cierra la sesión local, sin reintentar.
+ * - Las respuestas de una generación o identidad anterior se descartan.
+ * - X-LIS-Client: web sólo en renovar y logout.
  */
+
+import { generacionSesionVigente, obtenerGeneracionSesion } from "./generacionSesion";
+import { componerUrlApi } from "./urlApi";
 
 export interface ErrorResponse {
   codigo: string;
@@ -29,10 +31,13 @@ export class ApiError extends Error {
   }
 }
 
-// Token de acceso estrictamente en memoria (§5, §9)
+// Token de acceso estrictamente en memoria.
 let inMemoryAccessToken: string | null = null;
 
-// Callbacks para eventos globales del ciclo de sesión
+// Identidad de la sesión actual (id entero publicado por el backend).
+let identidadSesion: number | null = null;
+
+// Callbacks para eventos globales del ciclo de sesión.
 let onSessionExpiredCallback: (() => void) | null = null;
 let onMustChangePasswordCallback: (() => void) | null = null;
 
@@ -44,6 +49,15 @@ export function getAccessToken(): string | null {
   return inMemoryAccessToken;
 }
 
+export function setIdentidadSesion(id: number | null): void {
+  identidadSesion =
+    typeof id === "number" && Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function getIdentidadSesion(): number | null {
+  return identidadSesion;
+}
+
 export function setOnSessionExpired(callback: () => void): void {
   onSessionExpiredCallback = callback;
 }
@@ -53,111 +67,120 @@ export function setOnMustChangePassword(callback: () => void): void {
 }
 
 interface RequestOptions extends RequestInit {
-  retryOnSessionExpired?: boolean;
   responseType?: "json" | "blob";
 }
 
+let pendientesRed = 0;
+const observadoresRed = new Set<(pendientes: number) => void>();
+export function observarActividadRed(observador: (pendientes: number) => void) {
+  observadoresRed.add(observador);
+  observador(pendientesRed);
+  return () => { observadoresRed.delete(observador); };
+}
+function notificarActividad(cambio: number) {
+  pendientesRed += cambio;
+  observadoresRed.forEach((observador) => observador(pendientesRed));
+}
+
+function necesitaCabeceraClienteWeb(endpoint: string): boolean {
+  return (
+    endpoint.includes("/api/auth/renovar") ||
+    endpoint.includes("/api/auth/logout")
+  );
+}
+
+function respuestaDeSesionObsoleta(): ApiError {
+  return new ApiError(
+    409,
+    "SESION_GENERACION_OBSOLETA",
+    "La respuesta pertenece a una sesión anterior.",
+  );
+}
+
 export async function apiClient<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-  const { retryOnSessionExpired = true, responseType = "json", ...fetchOptions } = options;
-
-  const headers = new Headers(fetchOptions.headers || {});
-
-  // Omitir pantalla de advertencia de ngrok en túneles de demostración
-  if (!headers.has("ngrok-skip-browser-warning")) {
-    headers.set("ngrok-skip-browser-warning", "true");
-  }
-
-  // Adjuntar cabecera CSRF requerida en refresh y logout (§5)
-  if (endpoint.includes("/api/auth/refresh") || endpoint.includes("/api/auth/logout")) {
-    headers.set("X-LIS-Client", "web");
-  }
-
-  // Adjuntar Bearer token si existe en memoria
-  if (inMemoryAccessToken && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${inMemoryAccessToken}`);
-  }
-
-  if (!headers.has("Content-Type") && !(fetchOptions.body instanceof FormData)) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const response = await fetch(endpoint, {
-    ...fetchOptions,
-    headers,
-    credentials: "include", // Enviar cookie httpOnly refresh_token
-  });
-
-  // Manejo de respuestas 204 No Content
-  if (response.status === 204) {
-    return undefined as unknown as T;
-  }
-
-  if (!response.ok) {
-    let errorData: ErrorResponse = {
-      codigo: "ERROR_DESCONOCIDO",
-      mensaje: "Ocurrió un error en el servidor.",
-    };
-
-    try {
-      errorData = await response.json();
-    } catch {
-      errorData.mensaje = response.statusText || `Error HTTP ${response.status}`;
-    }
-
-    // Interceptor: 403 DEBE_CAMBIAR_PASSWORD (§9)
-    if (response.status === 403 && errorData.codigo === "DEBE_CAMBIAR_PASSWORD") {
-      if (onMustChangePasswordCallback) {
-        onMustChangePasswordCallback();
-      }
-      throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
-    }
-
-    // Interceptor: 401 SESION_EXPIRADA en petición normal -> reintentar un refresh (§9)
+  const generacionSolicitud = obtenerGeneracionSesion();
+  const identidadSolicitud = identidadSesion;
+  const esLogin = endpoint.includes("/api/auth/login");
+  const esLogout = endpoint.includes("/api/auth/logout");
+  const verificarSolicitudVigente = () => {
     if (
-      response.status === 401 &&
-      errorData.codigo === "SESION_EXPIRADA" &&
-      retryOnSessionExpired &&
-      inMemoryAccessToken &&
-      !endpoint.includes("/api/auth/refresh") &&
-      !endpoint.includes("/api/auth/login")
+      !generacionSesionVigente(generacionSolicitud) ||
+      identidadSesion !== identidadSolicitud
     ) {
-      try {
-        const refreshResponse = await fetch("/api/auth/refresh", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-LIS-Client": "web",
-          },
-          credentials: "include",
-        });
+      throw respuestaDeSesionObsoleta();
+    }
+  };
 
-        if (refreshResponse.ok) {
-          const refreshData = await refreshResponse.json();
-          setAccessToken(refreshData.access_token);
-          // Reintentar la petición original UNA sola vez con el nuevo token
-          return apiClient<T>(endpoint, {
-            ...options,
-            retryOnSessionExpired: false,
-          });
-        }
+  notificarActividad(1);
+  try {
+    const { responseType = "json", ...fetchOptions } = options;
+    const headers = new Headers(fetchOptions.headers || {});
+
+    if (necesitaCabeceraClienteWeb(endpoint)) {
+      headers.set("X-LIS-Client", "web");
+    }
+
+    if (inMemoryAccessToken && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${inMemoryAccessToken}`);
+    }
+
+    if (!headers.has("Content-Type") && !(fetchOptions.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    // VITE_API_BASE_URL se fija en el build de staging; vacío conserva el
+    // mismo origen del despliegue on-premise.
+    const url = componerUrlApi(endpoint, import.meta.env?.VITE_API_BASE_URL);
+    const response = await fetch(url, {
+      ...fetchOptions,
+      headers,
+      credentials: "same-origin",
+    });
+
+    // Descarta respuestas que llegaron después de un login/logout/cierre. La
+    // comprobación se hace antes de aplicar cualquier efecto sobre la sesión.
+    verificarSolicitudVigente();
+
+    if (response.status === 204) {
+      return undefined as unknown as T;
+    }
+
+    if (!response.ok) {
+      let errorData: ErrorResponse = {
+        codigo: "ERROR_DESCONOCIDO",
+        mensaje: "Ocurrió un error en el servidor.",
+      };
+
+      try {
+        errorData = await response.json();
       } catch {
-        // Falló el refresh
+        errorData.mensaje = response.statusText || `Error HTTP ${response.status}`;
       }
 
-      // Si el refresh falló pero era una petición de latido (heartbeat), no botamos al usuario
-      if (endpoint.includes("/api/auth/heartbeat")) {
+      verificarSolicitudVigente();
+
+      // 403 DEBE_CAMBIAR_PASSWORD: sólo actúa sobre la sesión que originó la solicitud.
+      if (response.status === 403 && errorData.codigo === "DEBE_CAMBIAR_PASSWORD") {
+        onMustChangePasswordCallback?.();
         throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
       }
 
-      // Si el refresh falló, limpiar sesión y disparar expiración
-      setAccessToken(null);
-      if (onSessionExpiredCallback) {
-        onSessionExpiredCallback();
+      // Cualquier 401 autenticado cierra la sesión local, sin reintentos.
+      // Un 401 de login son credenciales inválidas y no una sesión expirada;
+      // un 401 de logout es irrelevante porque la sesión ya se cerró localmente.
+      if (response.status === 401 && !esLogin && !esLogout) {
+        setAccessToken(null);
+        setIdentidadSesion(null);
+        onSessionExpiredCallback?.();
       }
+
+      throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
     }
 
-    throw new ApiError(response.status, errorData.codigo, errorData.mensaje, errorData);
+    const data = await (responseType === "blob" ? response.blob() : response.json()) as T;
+    verificarSolicitudVigente();
+    return data;
+  } finally {
+    notificarActividad(-1);
   }
-
-  return (responseType === "blob" ? response.blob() : response.json()) as Promise<T>;
 }

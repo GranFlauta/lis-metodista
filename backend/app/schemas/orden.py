@@ -149,6 +149,7 @@ class OrdenCreadaResponse(BaseModel):
 class AutorResumenSimple(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    id: Optional[int] = None
     nombres: str
     apellido_paterno: str
 

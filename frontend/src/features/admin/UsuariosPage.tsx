@@ -9,8 +9,10 @@
  */
 
 import React, { useEffect, useState, useCallback } from "react";
+import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
 import {
   crearUsuarioApi,
+  cambiarAccesoEscrituraApi,
   desactivarUsuarioApi,
   editarUsuarioApi,
   listarUsuariosApi,
@@ -22,9 +24,11 @@ import {
 } from "../../api/usuarios";
 import { useAuth } from "../auth/AuthProvider";
 import { ApiError } from "../../api/client";
+import { etiquetaRol, ROLES, type RolUsuario } from "../../utils/roles";
 
 export const UsuariosPage: React.FC = () => {
   const { usuario: usuarioActual, logout } = useAuth();
+  const esAdmin = usuarioActual?.rol === "ADMIN";
 
   const [usuarios, setUsuarios] = useState<UsuarioDetalle[]>([]);
   const [cargando, setCargando] = useState<boolean>(true);
@@ -49,7 +53,7 @@ export const UsuariosPage: React.FC = () => {
   const [formMaterno, setFormMaterno] = useState<string>("");
   const [formCorreo, setFormCorreo] = useState<string>("");
   const [formMatricula, setFormMatricula] = useState<string>("");
-  const [formRol, setFormRol] = useState<"ADMIN" | "BIOQUIMICO">("BIOQUIMICO");
+  const [formRol, setFormRol] = useState<RolUsuario>("BIOQUIMICO");
 
   // Modal de Contraseña Temporal (se muestra una sola vez y se borra del estado al cerrar §9)
   const [modalClaveAbierto, setModalClaveAbierto] = useState<boolean>(false);
@@ -250,22 +254,40 @@ export const UsuariosPage: React.FC = () => {
     }
   };
 
+  const handleAccesoEscritura = async (u: UsuarioDetalle) => {
+    const habilitada = !u.escritura_habilitada;
+    const motivo = window.prompt(
+      habilitada
+        ? `Motivo para devolver acceso de escritura a '${u.usuario}':`
+        : `Motivo para dejar a '${u.usuario}' en solo lectura:`,
+    );
+    if (!motivo) return;
+    try {
+      await cambiarAccesoEscrituraApi(u.id, habilitada, motivo.trim());
+      await cargarUsuarios();
+    } catch (err: unknown) {
+      alert(err instanceof ApiError ? err.message : "No se pudo cambiar el acceso de escritura.");
+    }
+  };
+
   return (
     <div className="lis-page-container">
       <div className="lis-page-header">
         <div>
-          <h2>Gestión de Usuarios</h2>
+          <h2>{esAdmin ? "Gestión de usuarios" : "Supervisión de accesos"}</h2>
           <p className="lis-page-sub">
-            Administración de cuentas clínicas, roles y control de acceso seguro.
+            {esAdmin
+              ? "Administración de cuentas clínicas, roles y control de acceso seguro."
+              : "Consulta de usuarios y suspensión reversible de escritura para bioquímicos."}
           </p>
         </div>
-        <button
+        {esAdmin && <button
           type="button"
           className="lis-btn lis-btn-primary"
           onClick={handleAbrirCrear}
         >
           + Nuevo Usuario
-        </button>
+        </button>}
       </div>
 
       {errorGlobal && (
@@ -308,8 +330,7 @@ export const UsuariosPage: React.FC = () => {
             onChange={(e) => setFiltroRol(e.target.value)}
           >
             <option value="todos">Todos los roles</option>
-            <option value="ADMIN">ADMIN</option>
-            <option value="BIOQUIMICO">BIOQUIMICO</option>
+            {ROLES.map((rol) => <option key={rol} value={rol}>{etiquetaRol(rol)}</option>)}
           </select>
         </div>
       </div>
@@ -317,7 +338,7 @@ export const UsuariosPage: React.FC = () => {
       {/* Tabla de Usuarios */}
       <div className="lis-table-card">
         {cargando ? (
-          <div className="lis-table-loading">Cargando usuarios...</div>
+          <CargaLaboratorio mensaje="Cargando usuarios…" />
         ) : usuarios.length === 0 ? (
           <div className="lis-table-empty">No se encontraron usuarios con los filtros indicados.</div>
         ) : (
@@ -330,6 +351,7 @@ export const UsuariosPage: React.FC = () => {
                   <th>Cédula (CI)</th>
                   <th>Rol</th>
                   <th>Estado</th>
+                  <th>Acceso clínico</th>
                   <th>Último Login</th>
                   <th className="lis-text-right">Acciones</th>
                 </tr>
@@ -347,7 +369,7 @@ export const UsuariosPage: React.FC = () => {
                       <td>{u.ci}</td>
                       <td>
                         <span className={`lis-role-badge lis-role-${u.rol.toLowerCase()}`}>
-                          {u.rol}
+                          {etiquetaRol(u.rol)}
                         </span>
                       </td>
                       <td>
@@ -359,6 +381,9 @@ export const UsuariosPage: React.FC = () => {
                           {u.activo ? "● Activo" : "○ Inactivo"}
                         </span>
                       </td>
+                      <td>{u.rol === "BIOQUIMICO"
+                        ? (u.escritura_habilitada ? "Lectura y escritura" : "Solo lectura")
+                        : "Según rol"}</td>
                       <td className="lis-text-muted">
                         {u.ultimo_login
                           ? new Date(u.ultimo_login).toLocaleString("es-ES", {
@@ -367,7 +392,18 @@ export const UsuariosPage: React.FC = () => {
                             })
                           : "Nunca"}
                       </td>
-                      <td className="lis-text-right lis-actions-cell">
+                      <td><div className="lis-actions-cell">
+                        {u.rol === "BIOQUIMICO" && u.activo && (
+                          <button
+                            type="button"
+                            className={`lis-btn lis-btn-sm ${u.escritura_habilitada ? "lis-btn-danger" : "lis-btn-success"}`}
+                            onClick={() => void handleAccesoEscritura(u)}
+                          >
+                            {u.escritura_habilitada ? "Solo lectura" : "Habilitar escritura"}
+                          </button>
+                        )}
+
+                        {esAdmin && u.rol !== "ADMIN" && <>
                         <button
                           type="button"
                           className="lis-btn lis-btn-sm lis-btn-secondary"
@@ -410,7 +446,9 @@ export const UsuariosPage: React.FC = () => {
                             Reactivar
                           </button>
                         )}
-                      </td>
+                        </>}
+                        {u.rol === "ADMIN" && <span className="lis-text-muted">Cuenta protegida</span>}
+                      </div></td>
                     </tr>
                   );
                 })}
@@ -421,7 +459,7 @@ export const UsuariosPage: React.FC = () => {
       </div>
 
       {/* Modal de Creación / Edición */}
-      {modalAbierto && (
+      {esAdmin && modalAbierto && (
         <div className="lis-modal-overlay" role="dialog" aria-modal="true">
           <div className="lis-modal-card">
             <div className="lis-modal-header">
@@ -517,10 +555,9 @@ export const UsuariosPage: React.FC = () => {
                     id="form-rol"
                     value={formRol}
                     disabled={guardando || (usuarioEditando?.id === usuarioActual?.id)}
-                    onChange={(e) => setFormRol(e.target.value as "ADMIN" | "BIOQUIMICO")}
+                    onChange={(e) => setFormRol(e.target.value as RolUsuario)}
                   >
-                    <option value="BIOQUIMICO">BIOQUIMICO</option>
-                    <option value="ADMIN">ADMIN</option>
+                    {ROLES.filter((rol) => rol !== "ADMIN").map((rol) => <option key={rol} value={rol}>{etiquetaRol(rol)}</option>)}
                   </select>
                 </div>
               </div>

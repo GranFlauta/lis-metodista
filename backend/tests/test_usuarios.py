@@ -62,7 +62,7 @@ class TestGestionUsuarios(IntegrationTestCase):
         self.assertIn("password_temporal", data)
         self.assertEqual(len(data["password_temporal"]), 14)
         self.assertTrue(data["debe_cambiar_password"])
-        new_id = data["id_usuario"]
+        new_id = data["id"]
 
         # Verificar en base de datos: solo hay hash Argon2id
         u_db = self.db.query(Usuario).filter(Usuario.id_usuario == new_id).first()

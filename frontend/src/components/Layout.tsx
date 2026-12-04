@@ -7,6 +7,10 @@ import React, { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../features/auth/AuthProvider";
 import { obtenerResumenOrdenesApi } from "../api/ordenes";
+import { MarcaLaboratorio, IndicadorActividad } from "./MarcaLaboratorio";
+import { BotonTema } from "./TemaProvider";
+import { Icono } from "./Icono";
+import { esRolSupervisor, esRolTrabajo, etiquetaRol } from "../utils/roles";
 
 // Iconos SVG en línea (sin dependencias externas ni emojis)
 const IconHome = () => (
@@ -110,13 +114,17 @@ function obtenerTituloPantalla(pathname: string): string {
   if (pathname.startsWith("/ordenes/") && pathname !== "/ordenes") return "Detalle de orden";
   if (pathname === "/ordenes") return "Órdenes y Pendientes";
   if (pathname.startsWith("/pacientes/") && pathname !== "/pacientes") return "Ficha de paciente";
-  if (pathname === "/pacientes") return "Pacientes";
+  if (pathname === "/pacientes") return "Gestión de pacientes";
+  if (pathname === "/catalogo") return "Catálogo clínico";
+  if (pathname === "/estadisticas") return "Estadísticas de desempeño";
   if (pathname === "/informes") return "Informes Oficiales";
   if (pathname.startsWith("/informes/")) return "Detalle de Informe Oficial";
   if (pathname === "/papelera") return "Papelera y Reciclaje";
   if (pathname === "/admin/usuarios") return "Administración de usuarios";
   if (pathname === "/admin/configuracion") return "Configuración de sesión";
   if (pathname === "/cambiar-password") return "Cambiar contraseña";
+  if (pathname === "/consulta-informes") return "Consulta de informes oficiales";
+  if (pathname === "/trazabilidad") return "Trazabilidad";
   return "LIS Laboratorio Clínico";
 }
 
@@ -125,43 +133,24 @@ export const Layout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Estado del menú desplegable: fijado + hover dinámico
-  const [sidebarFijado, setSidebarFijado] = useState<boolean>(() => {
-    return typeof window !== "undefined" && window.innerWidth >= 1280;
-  });
-  const [sidebarHover, setSidebarHover] = useState<boolean>(false);
-  const sidebarExpandido = sidebarFijado || sidebarHover;
-
-  // Tema visual (Claro / Oscuro)
-  const [temaOscuro, setTemaOscuro] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      const guardado = localStorage.getItem("lis_tema");
-      if (guardado) return guardado === "dark";
-      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    }
-    return false;
-  });
-
-  useEffect(() => {
-    if (temaOscuro) {
-      document.documentElement.setAttribute("data-theme", "dark");
-      localStorage.setItem("lis_tema", "dark");
-    } else {
-      document.documentElement.setAttribute("data-theme", "light");
-      localStorage.setItem("lis_tema", "light");
-    }
-  }, [temaOscuro]);
-
-  const toggleTema = () => {
-    setTemaOscuro((prev) => !prev);
-  };
+  // El menú se expande o colapsa únicamente desde el botón de tres líneas.
+  const [sidebarExpandido, setSidebarExpandido] = useState<boolean>(false);
 
   const [pendientesCount, setPendientesCount] = useState<number | null>(null);
 
   const esAdmin = usuario?.rol === "ADMIN";
+  const esVisitante = usuario?.rol === "VISITANTE";
+  const esTrabajador = esRolTrabajo(usuario?.rol);
+  const esSupervisor = esRolSupervisor(usuario?.rol);
+  const puedeEscribir = usuario?.escritura_habilitada !== false;
+  const rolVisible = usuario?.rol ? etiquetaRol(usuario.rol) : "";
 
   // Cargar contador de pendientes de B3 para BIOQUIMICO
   useEffect(() => {
+    if (!esTrabajador) {
+      setPendientesCount(null);
+      return;
+    }
     let montado = true;
     async function cargarResumen() {
       try {
@@ -180,7 +169,7 @@ export const Layout: React.FC = () => {
       montado = false;
       clearInterval(interval);
     };
-  }, [location.pathname]);
+  }, [location.pathname, esTrabajador]);
 
   const handleCerrarSesion = async () => {
     await logout();
@@ -188,57 +177,31 @@ export const Layout: React.FC = () => {
   };
 
   const toggleSidebar = () => {
-    setSidebarFijado((prev) => !prev);
+    setSidebarExpandido((prev) => !prev);
   };
 
   const tituloPantalla = obtenerTituloPantalla(location.pathname);
+  const esInicio = location.pathname === "/";
+  const esNuevaOrden = location.pathname === "/ordenes/nueva";
+  const esCatalogo = location.pathname === "/catalogo";
+  const esPapelera = location.pathname === "/papelera";
+  const esPacientes = location.pathname === "/pacientes";
+  const esPantallaCaptura =
+    location.pathname.startsWith("/ordenes/") && location.pathname.endsWith("/captura");
 
   return (
     <div className="lis-app-container">
-      {/* Menú lateral izquierdo desplegable con soporte de despliegue al pasar el cursor */}
+      <IndicadorActividad />
+      {/* Menú lateral izquierdo controlado por el botón de tres líneas */}
       <aside
         className={`lis-sidebar ${sidebarExpandido ? "lis-sidebar-expanded" : "lis-sidebar-collapsed"}`}
         aria-label="Menú principal"
-        onMouseEnter={() => setSidebarHover(true)}
-        onMouseLeave={() => setSidebarHover(false)}
       >
         <div className="lis-sidebar-header">
-          <Link to="/" className="lis-sidebar-brand" title="Hospital Metodista - Laboratorio Clínico">
-            <div
-              style={{
-                width: "34px",
-                height: "34px",
-                borderRadius: "50%",
-                backgroundColor: "#ffffff",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-                boxShadow: "0 1px 3px rgba(0,0,0,0.18)",
-                overflow: "hidden",
-                padding: "2px",
-              }}
-            >
-              <img
-                src="/logo-metodista.svg"
-                alt="Hospital Metodista"
-                style={{ width: "28px", height: "28px", objectFit: "contain" }}
-              />
-            </div>
+          <Link to="/" className="lis-sidebar-brand" aria-label="LABMET · Inicio" title="LABMET · Laboratorio de diagnóstico clínico">
+            <MarcaLaboratorio apariencia="tema" animada={false} />
             {sidebarExpandido && (
-              <span
-                className="lis-sidebar-title"
-                style={{
-                  fontFamily: "'Bernard MT Condensed', 'Arial Narrow', sans-serif, system-ui",
-                  letterSpacing: "0.04em",
-                  fontSize: "14px",
-                  fontWeight: 700,
-                  color: "#ffffff",
-                  textTransform: "uppercase",
-                }}
-              >
-                Hospital Metodista
-              </span>
+              <span className="lis-sidebar-title">LABMET<small>Laboratorio clínico</small></span>
             )}
           </Link>
           <button
@@ -247,6 +210,7 @@ export const Layout: React.FC = () => {
             className="lis-sidebar-toggle-btn"
             title={sidebarExpandido ? "Colapsar menú" : "Expandir menú"}
             aria-label={sidebarExpandido ? "Colapsar menú" : "Expandir menú"}
+            aria-expanded={sidebarExpandido}
           >
             <IconMenu />
           </button>
@@ -258,6 +222,7 @@ export const Layout: React.FC = () => {
             to="/"
             end
             className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+            data-module="inicio"
             title="Inicio"
           >
             <span className="lis-sidebar-icon">
@@ -267,24 +232,26 @@ export const Layout: React.FC = () => {
           </NavLink>
 
           {/* 2. Menú de BIOQUIMICO */}
-          {!esAdmin && (
+          {esTrabajador && (
             <>
-              <NavLink
+              {puedeEscribir && <NavLink
                 to="/ordenes/nueva"
                 className={({ isActive }) =>
-                  `lis-sidebar-link lis-sidebar-link-featured ${isActive ? "active" : ""}`
+                  `lis-sidebar-link ${isActive ? "active" : ""}`
                 }
+                data-module="nueva-orden"
                 title="Nueva orden"
               >
                 <span className="lis-sidebar-icon">
                   <IconPlusCircle />
                 </span>
                 {sidebarExpandido && <span className="lis-sidebar-text">Nueva orden</span>}
-              </NavLink>
+              </NavLink>}
 
               <NavLink
                 to="/pacientes"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="pacientes"
                 title="Pacientes"
               >
                 <span className="lis-sidebar-icon">
@@ -295,7 +262,8 @@ export const Layout: React.FC = () => {
 
               <NavLink
                 to="/ordenes"
-                className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                className={({ isActive }) => `lis-sidebar-link ${isActive && location.pathname !== "/ordenes/nueva" ? "active" : ""}`}
+                data-module="pendientes"
                 title="Pendientes"
               >
                 <span className="lis-sidebar-icon">
@@ -319,6 +287,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/informes"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="informes"
                 title="Informes oficiales"
               >
                 <span className="lis-sidebar-icon">
@@ -330,6 +299,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/papelera"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="papelera"
                 title="Papelera y reciclaje"
               >
                 <span className="lis-sidebar-icon">
@@ -346,6 +316,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/pacientes"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="pacientes"
                 title="Pacientes"
               >
                 <span className="lis-sidebar-icon">
@@ -357,6 +328,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/ordenes"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="pendientes"
                 title="Órdenes"
               >
                 <span className="lis-sidebar-icon">
@@ -368,6 +340,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/informes"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="informes"
                 title="Informes oficiales"
               >
                 <span className="lis-sidebar-icon">
@@ -379,6 +352,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/papelera"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="papelera"
                 title="Papelera y reciclaje"
               >
                 <span className="lis-sidebar-icon">
@@ -395,6 +369,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/admin/usuarios"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="usuarios"
                 title="Usuarios"
               >
                 <span className="lis-sidebar-icon">
@@ -406,6 +381,7 @@ export const Layout: React.FC = () => {
               <NavLink
                 to="/admin/configuracion"
                 className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`}
+                data-module="configuracion"
                 title="Configuración de sesión"
               >
                 <span className="lis-sidebar-icon">
@@ -415,6 +391,35 @@ export const Layout: React.FC = () => {
               </NavLink>
             </>
           )}
+          {esVisitante && (
+            <NavLink to="/consulta-informes" className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`} data-module="informes" title="Informes oficiales vigentes">
+              <span className="lis-sidebar-icon"><IconFileText /></span>
+              {sidebarExpandido && <span className="lis-sidebar-text">Informes vigentes</span>}
+            </NavLink>
+          )}
+          {esSupervisor && !esAdmin && (
+            <NavLink to="/admin/usuarios" className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`} data-module="usuarios" title="Usuarios y acceso de escritura">
+              <span className="lis-sidebar-icon"><IconUserCheck /></span>
+              {sidebarExpandido && <span className="lis-sidebar-text">Usuarios</span>}
+            </NavLink>
+          )}
+          {esSupervisor && (
+            <NavLink to="/trazabilidad" className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`} data-module="trazabilidad" title="Trazabilidad">
+              <span className="lis-sidebar-icon"><IconClipboardList /></span>
+              {sidebarExpandido && <span className="lis-sidebar-text">Trazabilidad</span>}
+            </NavLink>
+          )}
+          <div className="lis-sidebar-section-divider" />
+          {!esVisitante && <>
+            <NavLink to="/catalogo" className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`} data-module="catalogo" title="Catálogo clínico">
+              <span className="lis-sidebar-icon"><Icono nombre="catalogo" /></span>
+              {sidebarExpandido && <span className="lis-sidebar-text">Catálogo</span>}
+            </NavLink>
+            <NavLink to="/estadisticas" className={({ isActive }) => `lis-sidebar-link ${isActive ? "active" : ""}`} data-module="estadisticas" title="Estadísticas de desempeño">
+              <span className="lis-sidebar-icon"><Icono nombre="estadisticas" /></span>
+              {sidebarExpandido && <span className="lis-sidebar-text lis-sidebar-statistics-label">Estadísticas<small>Desempeño</small></span>}
+            </NavLink>
+          </>}
         </nav>
 
         {/* Pie del menú */}
@@ -427,13 +432,13 @@ export const Layout: React.FC = () => {
                 </div>
                 <div className="lis-sidebar-user-role">
                   <span className={`lis-role-badge lis-role-${usuario?.rol?.toLowerCase()}`}>
-                    {usuario?.rol}
+                    {rolVisible}
                   </span>
                 </div>
               </>
             ) : (
-              <span className={`lis-role-badge-mini lis-role-${usuario?.rol?.toLowerCase()}`} title={`${usuario?.nombres} (${usuario?.rol})`}>
-                {usuario?.rol?.charAt(0)}
+              <span className={`lis-role-badge-mini lis-role-${usuario?.rol?.toLowerCase()}`} title={`${usuario?.nombres} (${rolVisible})`}>
+                {rolVisible.charAt(0)}
               </span>
             )}
           </div>
@@ -462,39 +467,37 @@ export const Layout: React.FC = () => {
 
       {/* Contenido principal con barra superior mínima */}
       <div className="lis-main-wrapper">
-        <header className="lis-topbar">
-          <div className="lis-topbar-left">
-            <h1 className="lis-topbar-title">{tituloPantalla}</h1>
-          </div>
-          <div className="lis-topbar-right" style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <button
-              type="button"
-              className="lis-theme-toggle-btn"
-              onClick={toggleTema}
-              title={temaOscuro ? "Cambiar a Modo Claro" : "Cambiar a Modo Oscuro para descanso visual"}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "4px 10px",
-                fontSize: "12px",
-                fontWeight: 600,
-                borderRadius: "var(--radius)",
-                border: "1px solid var(--border-color)",
-                backgroundColor: "var(--bg-card)",
-                color: "var(--text-main)",
-                cursor: "pointer",
-                transition: "all var(--transition)",
-              }}
-            >
-              <span>{temaOscuro ? "☀️" : "🌙"}</span>
-              <span>{temaOscuro ? "Modo Claro" : "Modo Oscuro"}</span>
+        {!esCatalogo && !esPapelera && <header className={`lis-topbar${esNuevaOrden ? " lis-topbar-new-order" : ""}${esInicio ? " lis-topbar-home" : ""}${esPacientes ? " lis-topbar-patients" : ""}`}>
+          {esNuevaOrden ? <>
+            <button type="button" className="lis-new-order-back" onClick={() => navigate(-1)}>
+              <Icono nombre="flecha" size={16} />
+              ATRÁS
             </button>
-            <span className="lis-topbar-system-name">Hospital Metodista · Laboratorio Clínico</span>
-          </div>
-        </header>
+            <h1 className="lis-topbar-title">NUEVA ORDEN</h1>
+            <div className="lis-topbar-right"><BotonTema soloIcono /></div>
+          </> : esInicio ? <>
+            <span aria-hidden="true" />
+            <h1 className="lis-topbar-title">INICIO</h1>
+            <div className="lis-topbar-right"><BotonTema /></div>
+          </> : esPacientes ? <>
+            <button type="button" className="lis-new-order-back" onClick={() => navigate(-1)} aria-label="Volver a la pantalla anterior" title="Atrás">
+              <Icono nombre="flecha" size={16} />
+              ATRÁS
+            </button>
+            <h1 className="lis-topbar-title">{tituloPantalla}</h1>
+            <div className="lis-topbar-right"><BotonTema soloIcono /></div>
+          </> : <>
+            <div className="lis-topbar-left">
+              <h1 className="lis-topbar-title">{tituloPantalla}</h1>
+            </div>
+            <div className="lis-topbar-right">
+              <BotonTema soloIcono />
+              <span className="lis-topbar-system-name">Hospital Metodista · Laboratorio Clínico</span>
+            </div>
+          </>}
+        </header>}
 
-        <main className="lis-content-area">
+        <main className={`lis-content-area${esPantallaCaptura ? " lis-content-area-captura" : ""}`}>
           <Outlet />
         </main>
       </div>

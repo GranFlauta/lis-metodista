@@ -93,6 +93,7 @@ export interface EstudioDetalleItem {
 }
 
 export interface AutorResumenSimple {
+  id: number | null;
   nombres: string;
   apellido_paterno: string;
 }
@@ -226,8 +227,15 @@ export async function actualizarGruposEstudioApi(idOrden: number, idEstudio: num
   });
 }
 
-export async function eliminarEstudioDeOrdenApi(idOrden: number, idEstudio: number): Promise<{ message: string; orden_descartada?: boolean }> {
-  return apiClient<{ message: string; orden_descartada?: boolean }>(`/api/ordenes/${idOrden}/estudios/${idEstudio}`, {
+export interface EliminarEstudioResponse {
+  orden_cancelada: boolean;
+  orden_descartada: boolean;
+  mensaje: string;
+  orden: OrdenDetalle | null;
+}
+
+export async function eliminarEstudioDeOrdenApi(idOrden: number, idEstudio: number): Promise<EliminarEstudioResponse> {
+  return apiClient<EliminarEstudioResponse>(`/api/ordenes/${idOrden}/estudios/${idEstudio}`, {
     method: "DELETE",
   });
 }

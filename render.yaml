@@ -1,0 +1,62 @@
+# Blueprint de staging: API en Render + PostgreSQL gestionado en Supabase.
+# Las URLs y secretos NO se versionan: se cargan en el panel de Render.
+services:
+  - type: web
+    name: lis-api-staging
+    runtime: docker
+    plan: starter
+    region: virginia
+    dockerContext: .
+    dockerfilePath: ./backend/Dockerfile
+    healthCheckPath: /api/health/ready
+    # Ejecuta migraciones y provisión una vez por despliegue, antes de recibir
+    # tráfico. En planes sin preDeployCommand, ejecutar scripts/release.sh como
+    # Job manual con las mismas variables.
+    preDeployCommand: sh scripts/release.sh
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: MIGRATION_DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MODO_PRODUCCION
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: ENABLE_DOCS
+        value: "false"
+      # Render termina TLS y añade X-Forwarded-For. Sólo el proxy de Render
+      # alcanza el servicio, por eso se confía en esa cabecera con un salto.
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      # Un worker: el limitador de login vive en memoria del proceso.
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: DB_SSLMODE
+        value: "require"
+      - key: DB_SEARCH_PATH
+        value: "laboratorio,public"
+      # Origen del frontend estático, p. ej. https://lis-web-staging.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+
+  - type: web
+    name: lis-web-staging
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: ./frontend/dist
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # URL pública del API, p. ej. https://lis-api-staging.onrender.com
+      - key: VITE_API_BASE_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 
 # -----------------------------------------------------------------------------
@@ -93,12 +93,17 @@ class UsuarioResumenResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador único del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     usuario: str = Field(..., description="Login de usuario.")
     nombres: str = Field(..., description="Nombres.")
     apellido_paterno: str = Field(..., description="Primer apellido.")
     apellido_materno: str | None = Field(default=None, description="Segundo apellido.")
     rol: str = Field(..., description="Rol (ADMIN o BIOQUIMICO).")
+    escritura_habilitada: bool = True
 
     @field_validator("rol", mode="before")
     @classmethod
@@ -114,13 +119,18 @@ class MeResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador del usuario publicado como 'id' en HTTP.",
+    )
     usuario: str = Field(..., description="Login del usuario.")
     nombres: str = Field(..., description="Nombres.")
     apellido_paterno: str = Field(..., description="Primer apellido.")
     apellido_materno: str | None = Field(default=None, description="Segundo apellido.")
     rol: str = Field(..., description="Rol.")
     debe_cambiar_password: bool = Field(..., description="Flag de cambio obligatorio de clave.")
+    escritura_habilitada: bool = True
 
     @field_validator("rol", mode="before")
     @classmethod
@@ -136,7 +146,11 @@ class UsuarioResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id_usuario: int = Field(..., description="Identificador único del usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     id_rol: int | None = Field(default=None, description="Identificador del rol.")
     rol: str = Field(..., description="Nombre del rol asignado (ADMIN o BIOQUIMICO).")
     usuario: str = Field(..., description="Login de usuario.")
@@ -165,12 +179,6 @@ class UsuarioResponse(BaseModel):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def id(self) -> int:
-        """Alias id para compatibilidad con el frontend."""
-        return self.id_usuario
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
     def nombre_completo(self) -> str:
         """Nombre completo formateado para visualización e informes."""
         partes = [self.nombres, self.apellido_paterno]
@@ -180,9 +188,12 @@ class UsuarioResponse(BaseModel):
 
 
 class ConfigSesionResumenResponse(BaseModel):
-    """Resumen de configuración de sesión devuelto en login y refresh (D35-02 / T5)."""
+    """Resumen de la política efectiva de sesión devuelto en login y refresh."""
     intervalo_latido_seg: int = Field(..., description="Intervalo recomendado entre latidos en segundos.")
-    inactividad_min: int = Field(..., description="Minutos permitidos de inactividad antes de expirar.")
+    inactividad_min: int | None = Field(
+        ...,
+        description="Minutos de inactividad permitidos; null cuando el límite está desactivado.",
+    )
 
 
 class TokenResponse(BaseModel):
@@ -209,44 +220,18 @@ class HeartbeatRequest(BaseModel):
 class HeartbeatResponse(BaseModel):
     """Respuesta para POST /api/auth/heartbeat."""
     intervalo_latido_seg: int = Field(..., description="Intervalo recomendado para el siguiente latido en segundos.")
-    segundos_restantes_inactividad: int = Field(..., description="Segundos restantes antes de expiración por inactividad.")
+    segundos_restantes_inactividad: int | None = Field(
+        ...,
+        description="Segundos restantes; null cuando el límite de inactividad está desactivado.",
+    )
 
 
 class SesionConfigResponse(BaseModel):
-    """Respuesta de configuración de sesión para el Administrador (GET y PUT)."""
-    model_config = ConfigDict(populate_by_name=True)
-
-    sesion_intervalo_latido_seg: int = Field(..., alias="intervalo_latido_seg")
-    sesion_muerta_tras_seg: int = Field(..., alias="muerta_tras_seg")
-    sesion_inactividad_min: int = Field(..., alias="inactividad_min")
-    sesion_tope_absoluto_horas: int = Field(..., alias="tope_absoluto_horas")
-
-
-class SesionConfigUpdateRequest(BaseModel):
-    """Cuerpo para actualización de tiempos de sesión por el Administrador (PUT)."""
-    model_config = ConfigDict(populate_by_name=True)
-
-    sesion_intervalo_latido_seg: int | None = Field(default=None, alias="intervalo_latido_seg")
-    sesion_muerta_tras_seg: int | None = Field(default=None, alias="muerta_tras_seg")
-    sesion_inactividad_min: int | None = Field(default=None, alias="inactividad_min")
-    sesion_tope_absoluto_horas: int | None = Field(default=None, alias="tope_absoluto_horas")
-
-    @model_validator(mode="before")
-    @classmethod
-    def resolver_alias_prefijo(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            mapeo = {
-                "intervalo_latido_seg": "sesion_intervalo_latido_seg",
-                "muerta_tras_seg": "sesion_muerta_tras_seg",
-                "inactividad_min": "sesion_inactividad_min",
-                "tope_absoluto_horas": "sesion_tope_absoluto_horas",
-            }
-            for corto, largo in mapeo.items():
-                if largo in data and corto not in data:
-                    data[corto] = data[largo]
-                elif corto in data and largo not in data:
-                    data[largo] = data[corto]
-        return data
+    """Política efectiva de sesión para consulta administrativa."""
+    modo_produccion: bool
+    intervalo_latido_seg: int
+    inactividad_min: int | None
+    tope_absoluto_horas: int
 
 
 # -----------------------------------------------------------------------------
@@ -260,8 +245,11 @@ class UsuarioAdminResponse(BaseModel):
     """
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: int = Field(..., alias="id_usuario", description="Identificador único del usuario.")
-    id_usuario: int | None = Field(default=None, description="Alias para id_usuario.")
+    id: int = Field(
+        ...,
+        validation_alias=AliasChoices("id_usuario", "id"),
+        description="Identificador único del usuario publicado como 'id' en HTTP.",
+    )
     id_rol: int | None = Field(default=None, description="Identificador del rol.")
     rol: str = Field(..., description="Nombre del rol asignado.")
     usuario: str = Field(..., description="Login de usuario.")

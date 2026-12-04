@@ -3,8 +3,10 @@
  * Permite buscar, filtrar y gestionar informes oficiales con folios inmutables.
  */
 import React, { useEffect, useState } from "react";
+import { Icono } from "../../components/Icono";
+import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
 import { Link, useNavigate } from "react-router-dom";
-import { getInformes, moverAPapelera, crearNuevaVersion, InformeItem } from "../../api/informes";
+import { getInformes, moverAPapelera, iniciarEdicionInforme, InformeItem } from "../../api/informes";
 import { useAuth } from "../auth/AuthProvider";
 
 export const InformesPage: React.FC = () => {
@@ -17,8 +19,6 @@ export const InformesPage: React.FC = () => {
 
   // Filtros
   const [busqueda, setBusqueda] = useState("");
-  const [filtroEstado, setFiltroEstado] = useState("VIGENTE");
-
   // Modal para Justificativo (Papelera o Nueva Versión)
   const [modalAccion, setModalAccion] = useState<"papelera" | "version" | null>(null);
   const [informeSeleccionado, setInformeSeleccionado] = useState<InformeItem | null>(null);
@@ -26,13 +26,12 @@ export const InformesPage: React.FC = () => {
   const [guardandoAccion, setGuardandoAccion] = useState(false);
   const [errorModal, setErrorModal] = useState<string | null>(null);
 
-  const cargarInformes = async () => {
+  const cargarInformes = async (termino = busqueda.trim()) => {
     setCargando(true);
     setError(null);
     try {
       const data = await getInformes({
-        q: busqueda.trim() || undefined,
-        estado: filtroEstado || undefined,
+        q: termino || undefined,
       });
       setInformes(data);
     } catch (err: any) {
@@ -44,7 +43,7 @@ export const InformesPage: React.FC = () => {
 
   useEffect(() => {
     cargarInformes();
-  }, [filtroEstado]);
+  }, []);
 
   const handleBuscar = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +70,16 @@ export const InformesPage: React.FC = () => {
       if (modalAccion === "papelera") {
         await moverAPapelera(informeSeleccionado.folio, justificativoInput.trim());
       } else if (modalAccion === "version") {
-        await crearNuevaVersion(informeSeleccionado.folio, justificativoInput.trim());
+        const edicion = await iniciarEdicionInforme(
+          informeSeleccionado.folio,
+          justificativoInput.trim(),
+        );
+        navigate(
+          `/ordenes/${edicion.id_orden}/captura?folio=${encodeURIComponent(edicion.folio)}&edicion=${edicion.id_edicion}`,
+        );
+        setModalAccion(null);
+        setInformeSeleccionado(null);
+        return;
       }
       setModalAccion(null);
       setInformeSeleccionado(null);
@@ -86,13 +94,13 @@ export const InformesPage: React.FC = () => {
   const renderBadgeEstado = (estado: string) => {
     switch (estado) {
       case "VIGENTE":
-        return <span className="lis-badge" style={{ backgroundColor: "#dcfce7", color: "#166534" }}>Vigente</span>;
+        return <span className="lis-badge" style={{ backgroundColor: "var(--success-bg)", color: "var(--success)" }}>Vigente</span>;
       case "DESPLAZADO":
-        return <span className="lis-badge" style={{ backgroundColor: "#f1f5f9", color: "#475569" }}>Desplazado</span>;
+        return <span className="lis-badge" style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-muted)" }}>Desplazado</span>;
       case "RECICLAJE":
-        return <span className="lis-badge" style={{ backgroundColor: "#fef3c7", color: "#92400e" }}>En Reciclaje</span>;
+        return <span className="lis-badge" style={{ backgroundColor: "var(--warning-bg)", color: "var(--warning)" }}>En Reciclaje</span>;
       case "PAPELERA":
-        return <span className="lis-badge" style={{ backgroundColor: "#fee2e2", color: "#991b1b" }}>En Papelera</span>;
+        return <span className="lis-badge" style={{ backgroundColor: "var(--error-bg)", color: "var(--error)" }}>En Papelera</span>;
       default:
         return <span className="lis-badge">{estado}</span>;
     }
@@ -102,7 +110,7 @@ export const InformesPage: React.FC = () => {
     <div className="lis-page-container">
       <div className="lis-page-header">
         <div>
-          <h1 className="lis-page-title">Informes Clínicos Oficiales</h1>
+          <h1 className="lis-page-title">Informes Clínicos Vigentes</h1>
           <p className="lis-page-subtitle">
             Documentos médicos emitidos con folio correlativo inmutable y trazabilidad criptográfica SHA-256.
           </p>
@@ -122,19 +130,6 @@ export const InformesPage: React.FC = () => {
             />
           </div>
 
-          <div style={{ width: "160px" }}>
-            <select
-              className="lis-select"
-              value={filtroEstado}
-              onChange={(e) => setFiltroEstado(e.target.value)}
-            >
-              <option value="VIGENTE">Solo Vigentes</option>
-              <option value="RECICLAJE">En Reciclaje</option>
-              <option value="DESPLAZADO">Desplazados</option>
-              <option value="">Todos los Estados</option>
-            </select>
-          </div>
-
           <button type="submit" className="lis-btn lis-btn-primary">
             Buscar
           </button>
@@ -143,7 +138,7 @@ export const InformesPage: React.FC = () => {
             className="lis-btn lis-btn-outline"
             onClick={() => {
               setBusqueda("");
-              setFiltroEstado("VIGENTE");
+              void cargarInformes("");
             }}
           >
             Limpiar
@@ -158,11 +153,9 @@ export const InformesPage: React.FC = () => {
       )}
 
       {/* Tabla de Informes */}
-      <div className="lis-card" style={{ padding: 0, overflow: "hidden" }}>
+      <div className="lis-card lis-table-responsive" style={{ padding: 0 }}>
         {cargando ? (
-          <div style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}>
-            Cargando informes oficiales…
-          </div>
+          <CargaLaboratorio mensaje="Cargando informes oficiales…" />
         ) : informes.length === 0 ? (
           <div style={{ padding: "40px", textAlign: "center", color: "var(--text-muted)" }}>
             No se encontraron informes oficiales con los criterios seleccionados.
@@ -178,7 +171,7 @@ export const InformesPage: React.FC = () => {
                 <th>Fecha Emisión</th>
                 <th>Firmante Responsable</th>
                 <th>Estado</th>
-                <th style={{ textAlign: "right" }}>Acciones</th>
+                <th style={{ textAlign: "center" }}>Acciones</th>
               </tr>
             </thead>
             <tbody>
@@ -206,14 +199,14 @@ export const InformesPage: React.FC = () => {
                     </td>
                     <td style={{ fontSize: "12.5px" }}>{inf.firmante_nombre}</td>
                     <td>{renderBadgeEstado(inf.estado)}</td>
-                    <td style={{ textAlign: "right" }}>
+                    <td style={{ textAlign: "center" }}>
                       <div style={{ display: "inline-flex", gap: "6px" }}>
                         <Link
                           to={`/informes/${inf.folio}`}
                           className="lis-btn lis-btn-sm lis-btn-outline"
                           title="Ver informe oficial listo para imprimir"
                         >
-                          👁️ Ver
+                          <Icono nombre="ojo" size={14} /> Ver
                         </Link>
 
                         {inf.estado === "VIGENTE" && inf.numero_version < 3 && (
@@ -221,7 +214,7 @@ export const InformesPage: React.FC = () => {
                             type="button"
                             className="lis-btn lis-btn-sm lis-btn-outline"
                             onClick={() => handleAbrirModal(inf, "version")}
-                            title="Emitir nueva versión corregida (V2/V3)"
+                            title="Iniciar corrección del informe (V2/V3)"
                           >
                             ➕ V{inf.numero_version + 1}
                           </button>
@@ -235,7 +228,7 @@ export const InformesPage: React.FC = () => {
                             onClick={() => handleAbrirModal(inf, "papelera")}
                             title="Enviar a papelera con justificación auditada"
                           >
-                            🗑️
+                            <Icono nombre="eliminar" size={14} />
                           </button>
                         )}
                       </div>
@@ -256,7 +249,7 @@ export const InformesPage: React.FC = () => {
               <h3 className="lis-modal-title">
                 {modalAccion === "papelera"
                   ? `Enviar Informe ${informeSeleccionado.folio} a la Papelera`
-                  : `Emitir Nueva Versión V${informeSeleccionado.numero_version + 1} para Folio ${informeSeleccionado.folio}`}
+                  : `Corregir Folio ${informeSeleccionado.folio} · V${informeSeleccionado.numero_version + 1}`}
               </h3>
               <button
                 type="button"
@@ -272,7 +265,7 @@ export const InformesPage: React.FC = () => {
               <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "12px" }}>
                 {modalAccion === "papelera"
                   ? "El informe pasará a la papelera lógica conservando su folio oficial. El motivo registrado quedará asentado permanentemente en la traza de auditoría."
-                  : `Se generará la versión V${informeSeleccionado.numero_version + 1}. La versión actual quedará marcada como DESPLAZADA y se preservará el historial.`}
+                  : `Se abrirá un borrador de corrección V${informeSeleccionado.numero_version + 1}. La versión vigente seguirá disponible hasta que publique la corrección; luego pasará a Papelera y no volverá al historial vigente.`}
               </p>
 
               {errorModal && (
@@ -312,7 +305,7 @@ export const InformesPage: React.FC = () => {
                 onClick={handleEjecutarAccion}
                 disabled={guardandoAccion || justificativoInput.trim().length < 5}
               >
-                {guardandoAccion ? "Procesando…" : modalAccion === "papelera" ? "Confirmar Papelera" : "Emitir Versión"}
+                {guardandoAccion ? "Procesando…" : modalAccion === "papelera" ? "Confirmar Papelera" : "Iniciar corrección"}
               </button>
             </div>
           </div>

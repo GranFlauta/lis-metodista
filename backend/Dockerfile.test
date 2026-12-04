@@ -1,0 +1,28 @@
+FROM python:3.14-slim
+WORKDIR /srv
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 libgdk-pixbuf-2.0-0 \
+    libffi8 libcairo2 fonts-dejavu-core shared-mime-info && rm -rf /var/lib/apt/lists/*
+COPY backend/requirements.txt backend/requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
+COPY backend/app ./app
+COPY backend/alembic ./alembic
+COPY backend/alembic.ini ./
+COPY backend/tests ./tests
+COPY db/init ./db/init
+COPY scripts/generar_tipos_captura.py ./scripts/generar_tipos_captura.py
+COPY scripts/crear_admin.py ./scripts/crear_admin.py
+COPY scripts/release.sh ./scripts/release.sh
+COPY scripts/init_db_cloud.sh ./scripts/init_db_cloud.sh
+COPY scripts/backup.sh ./scripts/backup.sh
+COPY scripts/smoke_staging.sh ./scripts/smoke_staging.sh
+COPY frontend/src/api/generated/captura.ts ./frontend/src/api/generated/captura.ts
+COPY scripts/test_runtime.py ./scripts/test_runtime.py
+COPY frontend/Caddyfile ./frontend/Caddyfile
+COPY backend/Dockerfile ./Dockerfile
+COPY render.yaml ./render.yaml
+RUN useradd -r -u 10001 lis && chown -R lis /srv
+USER lis
+ENTRYPOINT ["python", "scripts/test_runtime.py"]
+CMD ["discover", "-s", "tests", "-v"]

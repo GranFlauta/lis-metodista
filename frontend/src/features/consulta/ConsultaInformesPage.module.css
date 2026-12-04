@@ -1,0 +1,9 @@
+.pagination { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1rem; }
+.pagination div { display: flex; gap: .5rem; }
+.empty { padding: 2rem; text-align: center; color: var(--text-muted); }
+.overlay { position: fixed; inset: 0; z-index: 1000; overflow: auto; padding: 1rem; background: rgba(15, 23, 42, .85); }
+.viewer { max-width: 980px; margin: 0 auto; user-select: none; }
+.viewerHeader { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; padding: .75rem 1rem; border-radius: .5rem; background: var(--surface); }
+.viewerHeader small { display: block; color: var(--text-muted); }
+.viewer img { display: block; width: 100%; height: auto; margin: 0 auto 1rem; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); pointer-events: none; }
+@media print { .overlay { display: none !important; } }

@@ -19,15 +19,50 @@ services:
       retries: 10
     # La BD NO se publica al exterior: solo la ve el backend por la red interna.
 
-  backend:
-    build: ./backend
-    restart: unless-stopped
-    env_file: .env
+  release: # migra y provisiona una vez; el arranque de la API no lo hace
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["sh", "scripts/release.sh"]
+    restart: "no"
+    env_file: .env.runtime
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      DB_SEARCH_PATH: ${DB_SEARCH_PATH:-laboratorio,public}
     depends_on:
       db:
         condition: service_healthy
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    env_file: .env.runtime
+    environment:
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-30}
+      MODO_PRODUCCION: ${MODO_PRODUCCION:-true}
+      SESSION_IDLE_TIMEOUT_MINUTES: ${SESSION_IDLE_TIMEOUT_MINUTES:-60}
+      SESSION_ABSOLUTE_TIMEOUT_HOURS: ${SESSION_ABSOLUTE_TIMEOUT_HOURS:-24}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-10}
+      MAX_LOGIN_ATTEMPTS: ${MAX_LOGIN_ATTEMPTS:-5}
+      LOCKOUT_MINUTES: ${LOCKOUT_MINUTES:-15}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ENABLE_DOCS: ${ENABLE_DOCS:-false}
+      # Caddy es el único proxy del backend en esta red interna.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      release:
+        condition: service_completed_successfully
 
   web: # Caddy: HTTPS + frontend estático + proxy /api -> backend
     build: ./frontend
@@ -35,7 +70,7 @@ services:
     environment:
       LIS_HOST: ${LIS_HOST}
     ports:
-      - "8443:443"
+      - "127.0.0.1:8444:443"
 
     volumes:
       - caddy_data:/data # conserva la CA interna y los certificados

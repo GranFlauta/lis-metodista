@@ -18,8 +18,8 @@ from tests.base import IntegrationTestCase
 
 
 class TestLoginYBloqueo(IntegrationTestCase):
-    def test_05_login_correcto_devuelve_token_cookie_y_sesion(self) -> None:
-        """5. Login correcto devuelve token, cookie httpOnly+SameSite=Strict+Path=/api/auth y crea sesión."""
+    def test_05_login_correcto_devuelve_token_sin_cookie_y_crea_sesion(self) -> None:
+        """5. Login correcto devuelve token, no emite cookie de refresh, borra la heredada y crea sesión."""
         u = self.crear_usuario_test(usuario="operador", password="PasswordValido123!")
 
         resp = self.client.post("/api/auth/login", json={"usuario": "operador", "password": "PasswordValido123!"})
@@ -31,14 +31,11 @@ class TestLoginYBloqueo(IntegrationTestCase):
         self.assertIn("expires_in", data)
         self.assertEqual(data["usuario"]["usuario"], "operador")
 
-        # Verificar cookie de refresh
-        cookie = resp.cookies.get("refresh_token")
-        self.assertIsNotNone(cookie)
-
+        # Fase 2B: no se emite cookie de refresh; sólo se borra la heredada.
+        self.assertIsNone(resp.cookies.get("refresh_token"))
         raw_cookie = resp.headers.get("set-cookie", "").lower()
+        self.assertIn('refresh_token=""', raw_cookie)
         self.assertIn("path=/api/auth", raw_cookie)
-        self.assertIn("httponly", raw_cookie)
-        self.assertIn("samesite=strict", raw_cookie)
 
         # Verificar sesión creada en base de datos
         sesion = self.db.query(Sesion).filter(Sesion.id_usuario == u.id_usuario).first()

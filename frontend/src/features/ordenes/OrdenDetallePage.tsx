@@ -8,6 +8,8 @@
  */
 
 import React, { useCallback, useEffect, useState } from "react";
+import { CargaLaboratorio } from "../../components/MarcaLaboratorio";
+import { nombrePerfilVisible } from "../../components/EstudiosPerfil";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   actualizarOrdenApi,
@@ -18,16 +20,16 @@ import {
 } from "../../api/ordenes";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../auth/AuthProvider";
-import { obtenerEstudiosAgregados } from "../../utils/ordenesMemoria";
 import { capitalizarNombrePropio } from "../../utils/formatoTexto";
 
 export const OrdenDetallePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { usuario } = useAuth();
-  const esAdmin = usuario?.rol === "ADMIN";
 
   const [orden, setOrden] = useState<OrdenDetalle | null>(null);
+  const esAdmin = usuario?.rol === "ADMIN" ||
+    (usuario?.rol === "JEFE_BIOQUIMICO" && orden !== null && orden.autor.id !== usuario.id);
   const [cargando, setCargando] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [mensajeExito, setMensajeExito] = useState<string | null>(null);
@@ -59,7 +61,7 @@ export const OrdenDetallePage: React.FC = () => {
       if (err instanceof ApiError) {
         if (err.status === 404) {
           setError(
-            esAdmin
+            usuario?.rol === "ADMIN" || usuario?.rol === "JEFE_BIOQUIMICO"
               ? `No se encontró ninguna orden clínica con el identificador #${id}.`
               : "La orden no existe o pertenece a otro profesional bioquímico."
           );
@@ -72,7 +74,7 @@ export const OrdenDetallePage: React.FC = () => {
     } finally {
       setCargando(false);
     }
-  }, [id, esAdmin]);
+  }, [id, usuario?.rol]);
 
   useEffect(() => {
     cargarOrden();
@@ -184,8 +186,7 @@ export const OrdenDetallePage: React.FC = () => {
     return (
       <div className="lis-page-container">
         <div className="lis-table-loading">
-          <div className="lis-spinner" style={{ margin: "0 auto 0.5rem" }} />
-          <p>Cargando información de la orden clínica...</p>
+          <CargaLaboratorio mensaje="Cargando información de la orden clínica…" />
         </div>
       </div>
     );
@@ -287,9 +288,9 @@ export const OrdenDetallePage: React.FC = () => {
               <span
                 className="lis-chip"
                 style={{
-                  backgroundColor: "#fef3c7",
-                  color: "#92400e",
-                  borderColor: "#fde68a",
+                  backgroundColor: "var(--warning-bg)",
+                  color: "var(--warning)",
+                  borderColor: "var(--warning)",
                   padding: "0.4rem 0.75rem",
                   fontWeight: 600,
                 }}
@@ -346,7 +347,7 @@ export const OrdenDetallePage: React.FC = () => {
 
           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
             <span className="lis-chip lis-chip-primary" style={{ fontWeight: 700 }}>
-              {orden.perfil ? orden.perfil.nombre : "Selección personalizada"}
+              {orden.perfil ? nombrePerfilVisible(orden.perfil.nombre) : "Selección personalizada"}
             </span>
           </div>
         </div>
@@ -412,83 +413,25 @@ export const OrdenDetallePage: React.FC = () => {
               Estudios Solicitados
             </h3>
             <span className="lis-chip lis-chip-primary" style={{ fontWeight: 700 }}>
-              {orden.estudios.length +
-                obtenerEstudiosAgregados(orden.id).filter(
-                  (extra) => !orden.estudios.some((e) => e.codigo === extra.codigo)
-                ).length}{" "}
+              {orden.estudios.length}{" "}
               estudios
             </span>
           </div>
         </div>
 
-        <div style={{ padding: "1.25rem 1.5rem" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-            {[
-              ...orden.estudios,
-              ...obtenerEstudiosAgregados(orden.id)
-                .filter((extra) => !orden.estudios.some((e) => e.codigo === extra.codigo))
-                .map((extra) => ({
-                  codigo: extra.codigo,
-                  nombre: extra.nombre,
-                  grupos: null,
-                })),
-            ].map((est) => (
-              <div
-                key={est.codigo}
-                style={{
-                  padding: "0.85rem 1rem",
-                  backgroundColor: "#f8fafc",
-                  border: "1px solid var(--border-color)",
-                  borderRadius: "8px",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "flex-start",
-                  flexWrap: "wrap",
-                  gap: "0.75rem",
-                }}
-              >
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                    <span className="lis-chip lis-chip-primary" style={{ fontWeight: 800 }}>
-                      {est.codigo}
-                    </span>
-                    <strong style={{ fontSize: "0.95rem" }}>{est.nombre}</strong>
-                  </div>
-
-                  {/* Grupos de Inmunoserología seleccionados */}
-                  {est.grupos && est.grupos.length > 0 && (
-                    <div style={{ marginTop: "0.5rem", paddingLeft: "0.25rem" }}>
-                      <span
-                        style={{
-                          fontSize: "0.75rem",
-                          fontWeight: 700,
-                          color: "var(--text-muted)",
-                          display: "block",
-                          marginBottom: "0.25rem",
-                        }}
-                      >
-                        Grupos Solicitados:
-                      </span>
-                      <div className="lis-chips-container">
-                        {est.grupos.map((grp) => (
-                          <span key={grp} className="lis-chip lis-chip-group">
-                            {grp.replace(/_/g, " ")}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <span
-                  className="lis-status-badge lis-status-incompleto"
-                  style={{ fontSize: "0.75rem" }}
-                >
-                  Pendiente de Análisis
-                </span>
-              </div>
+        <div className="lis-table-responsive">
+          <table className="lis-table lis-table-dense" aria-label="Estudios solicitados">
+            <thead><tr><th scope="col">Código</th><th scope="col">Estudio</th><th scope="col">Grupos solicitados</th></tr></thead>
+            <tbody>
+            {orden.estudios.map((est) => (
+              <tr key={est.codigo}>
+                <td><span className="lis-chip lis-chip-primary">{est.codigo}</span></td>
+                <td className="lis-cell-bold">{est.nombre}</td>
+                <td>{est.grupos?.length ? est.grupos.map((grupo) => grupo.replace(/_/g, " ")).join(" · ") : "Todos los campos"}</td>
+              </tr>
             ))}
-          </div>
+            </tbody>
+          </table>
         </div>
       </div>
 

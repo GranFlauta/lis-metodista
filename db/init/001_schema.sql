@@ -304,8 +304,8 @@ CREATE TABLE informes (
     CHECK (numero_version = 1 OR justificativo IS NOT NULL),
     CHECK (NOT es_urgencia OR justificativo IS NOT NULL)
 );
--- Un folio tiene como máximo UNA versión que no esté desplazada
-CREATE UNIQUE INDEX uq_informe_version_actual ON informes(folio) WHERE estado <> 'DESPLAZADO';
+-- Un folio tiene como máximo una versión vigente; las anteriores permanecen trazables.
+CREATE UNIQUE INDEX uq_informe_version_actual ON informes(folio) WHERE estado = 'VIGENTE';
 CREATE INDEX ix_informes_orden  ON informes(id_orden);
 CREATE INDEX ix_informes_estado ON informes(estado, publicado_en DESC);
 CREATE INDEX ix_informes_firmante ON informes(id_usuario_firmante);
@@ -350,12 +350,14 @@ CREATE TRIGGER trg_proteger_folio BEFORE UPDATE OR DELETE ON folios
 CREATE TABLE ediciones_informe (
     id_edicion       BIGSERIAL PRIMARY KEY,
     id_informe_base  BIGINT NOT NULL REFERENCES informes(id_informe),
+    id_informe_resultado BIGINT REFERENCES informes(id_informe),
     id_usuario       BIGINT NOT NULL REFERENCES usuarios(id_usuario),
     justificativo    TEXT   NOT NULL,
-    creada_en        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    creada_en        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    publicada_en     TIMESTAMPTZ
 );
 -- Una sola edición abierta por informe
-CREATE UNIQUE INDEX uq_edicion_abierta ON ediciones_informe(id_informe_base);
+CREATE UNIQUE INDEX uq_edicion_abierta ON ediciones_informe(id_informe_base) WHERE publicada_en IS NULL;
 
 CREATE TABLE resultados_borrador (
     id_resultado     BIGSERIAL PRIMARY KEY,

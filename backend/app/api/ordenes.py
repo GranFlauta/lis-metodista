@@ -8,6 +8,7 @@ PROMPT_FASE_2.md §8.3:
 - DELETE /api/ordenes/{id} (descarte de borrador, solo autor, 204)
 """
 from __future__ import annotations
+from app.api.deps import require_clinical
 
 from datetime import date, timedelta
 from typing import Any, Optional
@@ -32,6 +33,7 @@ from app.api.pacientes import (
 )
 from app.core.clock import ahora
 from app.core.database import get_db
+from app.core.roles import CLINICAL_ROLES, WORKING_ROLES, can_supervise, supervision_action
 from app.core.errors import (
     ConflictoError,
     ConflictoVersionError,
@@ -69,8 +71,13 @@ from app.schemas.orden import (
     PerfilResumen,
 )
 from app.schemas.informe import PublicarOrdenRequest
+from app.services.orden_estudios_service import (
+    agregar_estudio_borrador,
+    actualizar_grupos_estudio_borrador,
+    eliminar_estudio_borrador,
+)
 
-router = APIRouter(prefix="/api/ordenes", tags=["Órdenes"])
+router = APIRouter(prefix="/api/ordenes", tags=["Órdenes"], dependencies=[Depends(require_clinical)])
 
 
 def calcular_edad(fn: date, hoy: date) -> tuple[int, int]:
@@ -483,7 +490,7 @@ def listar_ordenes(
 
     query = db.query(Orden)
 
-    es_admin = current_user.rol and current_user.rol.nombre == "ADMIN"
+    es_admin = can_supervise(current_user)
 
     if es_admin:
         if id_autor is not None:
@@ -521,13 +528,11 @@ def listar_ordenes(
     if es_admin and len(ordenes) > 0:
         filtros = {
             "estado": estado,
-            "id_paciente": id_paciente,
-            "q": q,
             "id_autor": id_autor,
         }
         registrar_evento_seguridad(
             db=db,
-            accion="ADMIN_VE_PRIVADO",
+            accion=supervision_action(current_user),
             id_usuario=current_user.id_usuario,
             id_objetivo=None,
             ip=obtener_ip_cliente(request),
@@ -553,6 +558,7 @@ def listar_ordenes(
             for oe in o.estudios
         ]
         autor_simple = AutorResumenSimple(
+            id=o.autor.id_usuario if o.autor else None,
             nombres=o.autor.nombres if o.autor else "",
             apellido_paterno=o.autor.apellido_paterno if o.autor else "",
         )
@@ -629,7 +635,7 @@ def obtener_orden(
     if not orden:
         raise NoEncontradoError(f"Orden con id {id} no encontrada.")
 
-    es_admin = current_user.rol and current_user.rol.nombre == "ADMIN"
+    es_admin = can_supervise(current_user)
     es_autor = orden.id_usuario_autor == current_user.id_usuario
 
     if not es_admin and not es_autor:
@@ -639,7 +645,7 @@ def obtener_orden(
     if es_admin and not es_autor:
         registrar_evento_seguridad(
             db=db,
-            accion="ADMIN_VE_PRIVADO",
+            accion=supervision_action(current_user),
             id_usuario=current_user.id_usuario,
             id_objetivo=orden.id_usuario_autor,
             ip=obtener_ip_cliente(request),
@@ -800,55 +806,13 @@ def agregar_estudio_a_orden(
     Agrega un estudio a una orden en borrador.
     Si es Inmunoserología, registra los grupos/subestudios seleccionados.
     """
-    es_admin = current_user.rol and current_user.rol.nombre == "ADMIN"
-    if es_admin:
-        raise ProhibidoError("El administrador no puede modificar estudios de una orden.")
-
-    orden = db.query(Orden).filter(Orden.id_orden == id).first()
-    if not orden or orden.id_usuario_autor != current_user.id_usuario:
-        raise NoEncontradoError(f"Orden con id {id} no encontrada.")
-
-    if orden.bloqueada or orden.estado_trabajo == "PUBLICADA":
-        raise ConflictoError("No se pueden añadir estudios a una orden bloqueada o publicada.")
-
-    codigo_limpio = body.codigo.strip().upper()
-    est = db.query(Estudio).filter(func.upper(Estudio.codigo) == codigo_limpio, Estudio.activo == True).first()
-    if not est:
-        raise ValidacionError(f"El estudio '{body.codigo}' no existe o está inactivo.")
-
-    # Verificar si ya forma parte de la orden
-    ya_existe = any(oe.id_estudio == est.id_estudio for oe in orden.estudios)
-    if ya_existe:
-        raise ConflictoError(f"El estudio '{est.nombre}' ya está incluido en la orden.")
-
-    ver = (
-        db.query(EstudioVersion)
-        .filter(EstudioVersion.id_estudio == est.id_estudio, EstudioVersion.activa == True)
-        .first()
+    orden = agregar_estudio_borrador(
+        db=db,
+        id_orden=id,
+        codigo=body.codigo,
+        grupos=body.grupos,
+        current_user=current_user,
     )
-    if not ver:
-        raise ValidacionError(f"El estudio '{est.nombre}' no tiene versión de catálogo activa.")
-
-    oe = OrdenEstudio(
-        id_orden=orden.id_orden,
-        id_estudio=est.id_estudio,
-        id_estudio_version=ver.id_estudio_version,
-    )
-    db.add(oe)
-    db.flush()
-
-    if est.seleccion_parcial:
-        if not body.grupos or len(body.grupos) == 0:
-            raise ValidacionError(f"El estudio '{est.nombre}' requiere seleccionar al menos un subestudio.")
-        for g in body.grupos:
-            g_clean = g.strip()
-            if g_clean:
-                db.add(OrdenEstudioGrupo(id_orden_estudio=oe.id_orden_estudio, grupo=g_clean))
-
-    orden.actualizado_en = ahora()
-    db.commit()
-    db.refresh(orden)
-
     return serializar_orden(orden)
 
 
@@ -863,41 +827,13 @@ def actualizar_grupos_estudio_orden(
     """
     Actualiza los subestudios/grupos de un estudio con selección parcial (ej: Inmunoserología).
     """
-    es_admin = current_user.rol and current_user.rol.nombre == "ADMIN"
-    if es_admin:
-        raise ProhibidoError("El administrador no puede modificar estudios de una orden.")
-
-    orden = db.query(Orden).filter(Orden.id_orden == id).first()
-    if not orden or orden.id_usuario_autor != current_user.id_usuario:
-        raise NoEncontradoError(f"Orden con id {id} no encontrada.")
-
-    if orden.bloqueada or orden.estado_trabajo == "PUBLICADA":
-        raise ConflictoError("No se pueden modificar estudios de una orden bloqueada o publicada.")
-
-    oe = (
-        db.query(OrdenEstudio)
-        .filter(OrdenEstudio.id_orden == id, OrdenEstudio.id_estudio == id_estudio)
-        .first()
+    orden = actualizar_grupos_estudio_borrador(
+        db=db,
+        id_orden=id,
+        id_estudio=id_estudio,
+        grupos=body.grupos,
+        current_user=current_user,
     )
-    if not oe:
-        raise NoEncontradoError(f"El estudio con id {id_estudio} no forma parte de esta orden.")
-
-    if not oe.estudio.seleccion_parcial:
-        raise ValidacionError("Solo los estudios de selección parcial permiten modificar subestudios.")
-
-    grupos_nuevos = [g.strip() for g in body.grupos if g.strip()]
-    if not grupos_nuevos:
-        raise ValidacionError("Debe seleccionar al menos un subestudio.")
-
-    # Reemplazar grupos
-    db.query(OrdenEstudioGrupo).filter(OrdenEstudioGrupo.id_orden_estudio == oe.id_orden_estudio).delete(synchronize_session=False)
-    for g in grupos_nuevos:
-        db.add(OrdenEstudioGrupo(id_orden_estudio=oe.id_orden_estudio, grupo=g))
-
-    orden.actualizado_en = ahora()
-    db.commit()
-    db.refresh(orden)
-
     return serializar_orden(orden)
 
 
@@ -912,47 +848,13 @@ def eliminar_estudio_de_orden(
     Elimina un estudio de la orden en borrador.
     Si se elimina el último estudio, la orden se descarta/cancela automáticamente.
     """
-    es_admin = current_user.rol and current_user.rol.nombre == "ADMIN"
-    if es_admin:
-        raise ProhibidoError("El administrador no puede eliminar estudios de una orden.")
-
-    orden = db.query(Orden).filter(Orden.id_orden == id).first()
-    if not orden or orden.id_usuario_autor != current_user.id_usuario:
-        raise NoEncontradoError(f"Orden con id {id} no encontrada.")
-
-    if orden.bloqueada or orden.estado_trabajo == "PUBLICADA":
-        raise ConflictoError("No se pueden eliminar estudios de una orden bloqueada o publicada.")
-
-    oe = (
-        db.query(OrdenEstudio)
-        .filter(OrdenEstudio.id_orden == id, OrdenEstudio.id_estudio == id_estudio)
-        .first()
+    resultado = eliminar_estudio_borrador(
+        db=db,
+        id_orden=id,
+        id_estudio=id_estudio,
+        current_user=current_user,
     )
-    if not oe:
-        raise NoEncontradoError(f"El estudio con id {id_estudio} no pertenece a esta orden.")
-
-    db.delete(oe)
-    db.flush()
-
-    # Comprobar cuántos estudios quedan en la orden
-    restantes = db.query(OrdenEstudio).filter(OrdenEstudio.id_orden == id).count()
-
-    if restantes == 0:
-        # Cancelar y descartar la orden de forma irreversible
-        now = ahora()
-        descarte = BorradorDescartado(
-            id_orden=orden.id_orden,
-            id_paciente=orden.id_paciente,
-            id_usuario=current_user.id_usuario,
-            estado_trabajo=orden.estado_trabajo,
-            estaba_bloqueada=orden.bloqueada,
-            folio_causa=None,
-            descartado_en=now,
-        )
-        db.add(descarte)
-        db.delete(orden)
-        db.commit()
-
+    if resultado.orden_descartada:
         return {
             "orden_cancelada": True,
             "orden_descartada": True,
@@ -960,15 +862,12 @@ def eliminar_estudio_de_orden(
             "orden": None,
         }
 
-    orden.actualizado_en = ahora()
-    db.commit()
-    db.refresh(orden)
-
+    assert resultado.orden is not None
     return {
         "orden_cancelada": False,
         "orden_descartada": False,
         "mensaje": "Estudio eliminado exitosamente de la orden.",
-        "orden": serializar_orden(orden).model_dump(mode="json"),
+        "orden": serializar_orden(resultado.orden).model_dump(mode="json"),
     }
 
 

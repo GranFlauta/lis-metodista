@@ -4,10 +4,11 @@
  */
 
 import { apiClient } from "./client";
+import { validarIdentidadUsuario, validarListaIdentidades } from "./identidadUsuario";
+import type { RolUsuario } from "../utils/roles";
 
 export interface UsuarioDetalle {
   id: number;
-  id_usuario?: number;
   usuario: string;
   ci: string;
   nombres: string;
@@ -16,9 +17,10 @@ export interface UsuarioDetalle {
   nombre_completo: string;
   correo: string | null;
   matricula_profesional: string | null;
-  rol: "ADMIN" | "BIOQUIMICO";
+  rol: RolUsuario;
   debe_cambiar_password: boolean;
   activo: boolean;
+  escritura_habilitada: boolean;
   ultimo_login: string | null;
   creado_en: string;
 }
@@ -31,7 +33,7 @@ export interface UsuarioCreatePayload {
   apellido_materno?: string | null;
   correo?: string | null;
   matricula_profesional?: string | null;
-  rol: "ADMIN" | "BIOQUIMICO";
+  rol: RolUsuario;
 }
 
 export interface UsuarioUpdatePayload {
@@ -40,7 +42,7 @@ export interface UsuarioUpdatePayload {
   apellido_materno?: string | null;
   correo?: string | null;
   matricula_profesional?: string | null;
-  rol?: "ADMIN" | "BIOQUIMICO";
+  rol?: RolUsuario;
   ci?: string;
 }
 
@@ -71,27 +73,31 @@ export async function listarUsuariosApi(params: ListarUsuariosParams = {}): Prom
   }
 
   const endpoint = `/api/usuarios${query.toString() ? `?${query.toString()}` : ""}`;
-  return apiClient<UsuarioDetalle[]>(endpoint, { method: "GET" });
+  const usuarios = await apiClient<UsuarioDetalle[]>(endpoint, { method: "GET" });
+  return validarListaIdentidades(usuarios);
 }
 
 export async function crearUsuarioApi(payload: UsuarioCreatePayload): Promise<UsuarioCreadoResponse> {
-  return apiClient<UsuarioCreadoResponse>("/api/usuarios", {
+  const usuario = await apiClient<UsuarioCreadoResponse>("/api/usuarios", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function obtenerUsuarioApi(id: number): Promise<UsuarioDetalle> {
-  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
     method: "GET",
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function editarUsuarioApi(id: number, payload: UsuarioUpdatePayload): Promise<UsuarioDetalle> {
-  return apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+  return validarIdentidadUsuario(usuario);
 }
 
 export async function desactivarUsuarioApi(id: number): Promise<void> {
@@ -110,4 +116,16 @@ export async function resetPasswordUsuarioApi(id: number): Promise<ResetPassword
   return apiClient<ResetPasswordResponse>(`/api/usuarios/${id}/reset-password`, {
     method: "POST",
   });
+}
+
+export async function cambiarAccesoEscrituraApi(
+  id: number,
+  habilitada: boolean,
+  motivo: string,
+): Promise<UsuarioDetalle> {
+  const usuario = await apiClient<UsuarioDetalle>(`/api/usuarios/${id}/acceso-escritura`, {
+    method: "PUT",
+    body: JSON.stringify({ habilitada, motivo }),
+  });
+  return validarIdentidadUsuario(usuario);
 }
