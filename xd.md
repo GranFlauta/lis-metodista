@@ -1,1 +1,0 @@
-https://chatgpt.com/?cta_tab=personal&highlight_plan=pro&source=unknown#pricing

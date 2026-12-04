@@ -70,7 +70,7 @@ services:
     environment:
       LIS_HOST: ${LIS_HOST}
     ports:
-      - "8443:443"
+      - "127.0.0.1:8444:443"
 
     volumes:
       - caddy_data:/data # conserva la CA interna y los certificados
