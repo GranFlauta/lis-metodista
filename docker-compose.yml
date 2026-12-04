@@ -19,8 +19,25 @@ services:
       retries: 10
     # La BD NO se publica al exterior: solo la ve el backend por la red interna.
 
+  release: # migra y provisiona una vez; el arranque de la API no lo hace
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["sh", "scripts/release.sh"]
+    restart: "no"
+    env_file: .env.runtime
+    environment:
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      DB_SEARCH_PATH: ${DB_SEARCH_PATH:-laboratorio,public}
+    depends_on:
+      db:
+        condition: service_healthy
+
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file: .env.runtime
     environment:
@@ -35,9 +52,17 @@ services:
       LOCKOUT_MINUTES: ${LOCKOUT_MINUTES:-15}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
+      # Caddy es el único proxy del backend en esta red interna.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
     depends_on:
       db:
         condition: service_healthy
+      release:
+        condition: service_completed_successfully
 
   web: # Caddy: HTTPS + frontend estático + proxy /api -> backend
     build: ./frontend

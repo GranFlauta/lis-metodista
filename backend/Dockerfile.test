@@ -13,9 +13,15 @@ COPY backend/tests ./tests
 COPY db/init ./db/init
 COPY scripts/generar_tipos_captura.py ./scripts/generar_tipos_captura.py
 COPY scripts/crear_admin.py ./scripts/crear_admin.py
+COPY scripts/release.sh ./scripts/release.sh
+COPY scripts/init_db_cloud.sh ./scripts/init_db_cloud.sh
+COPY scripts/backup.sh ./scripts/backup.sh
+COPY scripts/smoke_staging.sh ./scripts/smoke_staging.sh
 COPY frontend/src/api/generated/captura.ts ./frontend/src/api/generated/captura.ts
 COPY scripts/test_runtime.py ./scripts/test_runtime.py
 COPY frontend/Caddyfile ./frontend/Caddyfile
+COPY backend/Dockerfile ./Dockerfile
+COPY render.yaml ./render.yaml
 RUN useradd -r -u 10001 lis && chown -R lis /srv
 USER lis
 ENTRYPOINT ["python", "scripts/test_runtime.py"]
